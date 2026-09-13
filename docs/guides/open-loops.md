@@ -226,7 +226,8 @@ Optional fields: `counterparty_slug`, `counterparty_email`, `thread_id`,
 `page_slug`, `due_at`, and `evidence` (objects with `message_id`, `page_slug`,
 and/or `quote`). Evidence is caller-supplied, not independently verified. An
 update replaces summary and evidence (omitted evidence becomes empty); omitted
-optional references/deadline preserve existing values. This operation stores
+optional references/deadline preserve existing values. Use `clear_due_at: true`
+(without `due_at`) to remove an unsupported or withdrawn deadline. This operation stores
 `detector: manual` and does not run a model or project facts/graph edges.
 
 The same `loops_upsert` operation is available on the full MCP tool surface
@@ -237,3 +238,8 @@ Trusted-local `open_loops` results include `source_id`, `dedup_key`,
 `thread_id`, and full `evidence`. To update a caller-created loop, strip the
 leading `manual:` from its dedup key and pass the remainder as `key`. Native
 detector identities are separate; caller upserts do not overwrite them.
+
+Caller upserts update a supplied `thread_id` alongside page/evidence references.
+Use `correct_activity_at: true` only to repair a known wrong activity timestamp
+on an open loop; ordinary updates remain monotonic. Corrections never reopen
+closed loops.

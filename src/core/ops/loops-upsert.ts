@@ -19,6 +19,8 @@ const input = z.object({
   thread_id: text.optional(),
   page_slug: text.optional(),
   due_at: timestamp.optional(),
+  clear_due_at: z.boolean().optional(),
+  correct_activity_at: z.boolean().optional(),
   last_activity_at: timestamp,
   evidence: z.array(z.object({
     message_id: text.optional(), page_slug: text.optional(), quote: text.optional(),
@@ -40,7 +42,9 @@ export const loopsUpsertOperation: Operation = {
     counterparty_email: { type: 'string', description: 'Optional counterparty email.' },
     thread_id: { type: 'string', description: 'Optional email thread ID.' },
     page_slug: { type: 'string', description: 'Optional supporting Brain page.' },
-    due_at: { type: 'string', description: 'Optional ISO deadline with timezone. Omission preserves an existing deadline.' },
+    due_at: { type: 'string', description: 'Optional ISO deadline with timezone. Omission preserves an existing deadline; clear_due_at clears it.' },
+    correct_activity_at: { type: 'boolean', description: 'Explicitly replace an incorrect activity timestamp on an open loop, including moving it backward. Does not reopen closed loops.' },
+    clear_due_at: { type: 'boolean', description: 'Clear an existing deadline when it is unsupported or withdrawn.' },
     evidence: { type: 'array', description: 'Evidence objects with optional message_id, page_slug, quote. Replaces existing evidence; defaults to [].' },
   },
   mutating: true,
@@ -49,6 +53,7 @@ export const loopsUpsertOperation: Operation = {
     const parsed = input.safeParse(params);
     if (!parsed.success) throw new OperationError('invalid_params', parsed.error.message);
     const p = parsed.data;
+    if (p.clear_due_at && p.due_at) throw new OperationError('invalid_params', 'Specify due_at or clear_due_at, not both');
     const sourceId = p.source_id ?? ctx.sourceId ?? 'default';
     validateSourceId(sourceId);
     if (ctx.remote !== false) {
@@ -62,8 +67,8 @@ export const loopsUpsertOperation: Operation = {
       sourceId, dedupKey: `manual:${p.key}`, loopType: p.loop_type,
       summary: p.summary, evidence: p.evidence,
       counterpartySlug: p.counterparty_slug, counterpartyEmail: p.counterparty_email,
-      threadId: p.thread_id, pageSlug: p.page_slug, dueAt: p.due_at,
-      lastActivityAt: p.last_activity_at, detector: 'manual',
+      threadId: p.thread_id, pageSlug: p.page_slug, dueAt: p.due_at, clearDueAt: p.clear_due_at,
+      lastActivityAt: p.last_activity_at, correctActivityAt: p.correct_activity_at, detector: 'manual',
     });
     return { ...result, source_id: sourceId };
   },

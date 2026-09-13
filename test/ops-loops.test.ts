@@ -891,6 +891,29 @@ describe('loops_upsert', () => {
     }
   });
 
+  test('explicit clearing removes an invented deadline while omission preserves it', async () => {
+    const first = await op.handler(ctx(), { ...params, due_at: '2026-09-20T00:00:00Z' }) as { id: number };
+    await op.handler(ctx(), params);
+    expect((await listOpenLoops(engine, { sourceIds: ['g1'] }))[0].due_at).not.toBeNull();
+    await op.handler(ctx(), { ...params, clear_due_at: true });
+    const row = (await listOpenLoops(engine, { sourceIds: ['g1'] }))[0];
+    expect(row.id).toBe(first.id);
+    expect(row.due_at).toBeNull();
+  });
+
+  test('corrects thread identity and explicitly repairs activity without reopening closed loops', async () => {
+    const first = await op.handler(ctx(), { ...params, thread_id: 'wrong-thread', last_activity_at: '2026-09-03T12:00:00Z' }) as { id: number };
+    await op.handler(ctx(), { ...params, thread_id: 'correct-thread' });
+    let row = (await listOpenLoops(engine, { sourceIds: ['g1'] }))[0];
+    expect(row.thread_id).toBe('correct-thread');
+    expect(row.last_activity_at).toBe('2026-09-03T12:00:00.000Z');
+    await op.handler(ctx(), { ...params, correct_activity_at: true });
+    row = (await listOpenLoops(engine, { sourceIds: ['g1'] }))[0];
+    expect(row.last_activity_at).toBe('2026-09-01T12:00:00.000Z');
+    await loopsCloseOp.handler(ctx(), { id: first.id, status: 'done' });
+    expect(await op.handler(ctx(), { ...params, correct_activity_at: true, last_activity_at: '2026-09-05T12:00:00Z' })).toMatchObject({ applied: false });
+  });
+
   test('rejects malformed data and dry runs do not persist', async () => {
     for (const invalid of [{ summary: ' ' }, { loop_type: 'todo' }, { last_activity_at: 'yesterday' }, { evidence: [{ quote: 42 }] }]) {
       await expect(op.handler(ctx(), { ...params, ...invalid })).rejects.toMatchObject({ code: 'invalid_params' });

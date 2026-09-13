@@ -41,6 +41,8 @@ export interface OpenLoopUpsert {
   threadId?: string | null;
   pageSlug?: string | null;
   dueAt?: string | null;
+  clearDueAt?: boolean;
+  correctActivityAt?: boolean;
   detector: LoopDetector;
   confidence?: number;
   factId?: number | null;
@@ -123,16 +125,17 @@ export async function upsertOpenLoop(
        counterparty_email = COALESCE(EXCLUDED.counterparty_email, open_loops.counterparty_email),
        summary = EXCLUDED.summary,
        evidence = EXCLUDED.evidence,
+       thread_id = COALESCE(EXCLUDED.thread_id, open_loops.thread_id),
        page_slug = COALESCE(EXCLUDED.page_slug, open_loops.page_slug),
-       due_at = COALESCE(EXCLUDED.due_at, open_loops.due_at),
+       due_at = CASE WHEN $15::boolean THEN NULL ELSE COALESCE(EXCLUDED.due_at, open_loops.due_at) END,
        confidence = EXCLUDED.confidence,
        fact_id = COALESCE(EXCLUDED.fact_id, open_loops.fact_id),
-       last_activity_at = GREATEST(open_loops.last_activity_at, EXCLUDED.last_activity_at),
+       last_activity_at = CASE WHEN $16::boolean THEN EXCLUDED.last_activity_at ELSE GREATEST(open_loops.last_activity_at, EXCLUDED.last_activity_at) END,
        closed_at = NULL,
        closed_by = NULL,
        updated_at = now()
      WHERE open_loops.status = 'open'
-        OR EXCLUDED.last_activity_at > open_loops.last_activity_at
+        OR (NOT $16::boolean AND EXCLUDED.last_activity_at > open_loops.last_activity_at)
      RETURNING id, (xmax = 0) AS created`,
     [
       loop.sourceId,
@@ -149,6 +152,8 @@ export async function upsertOpenLoop(
       loop.confidence ?? 1.0,
       loop.factId ?? null,
       loop.lastActivityAt ?? null,
+      loop.clearDueAt ?? false,
+      loop.correctActivityAt ?? false,
     ],
   );
   // The DO UPDATE's WHERE is the manual-close guard: a closed (done/dropped/
