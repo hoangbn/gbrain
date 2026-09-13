@@ -158,6 +158,7 @@ const LEDGER: Record<string, string> = {
   // v0.47.0.0 gmail open-loop engine (mapped at the second master merge):
   // the ops suite covers remote posture, grant denial, and redaction arms.
   open_loops: 'test/ops-loops.test.ts',
+  loops_upsert: 'test/ops-loops.test.ts',
   loops_close: 'test/ops-loops.test.ts',
   loops_mute: 'test/ops-loops.test.ts',
   loops_unmute: 'test/ops-loops.test.ts',

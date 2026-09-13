@@ -18,6 +18,7 @@ import { describe, expect, test, beforeAll, afterAll, beforeEach } from 'bun:tes
 
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { runCall } from '../src/commands/call.ts';
 import { loopsOperations } from '../src/core/ops/loops.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -831,5 +832,70 @@ describe('loops_unmute', () => {
       ),
     ).rejects.toThrow(/permission_denied|outside the caller's scope/);
     expect((await loadSuppressions(engine, 'g2')).senders.has('bob@example.com')).toBe(true);
+  });
+});
+
+describe('loops_upsert', () => {
+  beforeEach(async () => { await engine.executeRaw('DELETE FROM open_loops'); });
+  const op = operationsByName['loops_upsert'];
+  const params = {
+    key: 'meeting:plan-review', loop_type: 'decision_pending',
+    summary: 'Choose the release date', last_activity_at: '2026-09-01T12:00:00Z',
+    evidence: [{ page_slug: 'meetings/planning', quote: 'Choose the release date' }],
+  };
+
+  test('creates a non-email loop, updates the same identity, and respects closure on retry', async () => {
+    const context = ctx({ sourceId: 'default' });
+    const first = await op.handler(context, params) as { id: number; created: boolean };
+    expect(first.created).toBe(true);
+    const second = await op.handler(context, { ...params, summary: 'Choose the launch date' }) as { id: number; created: boolean };
+    expect(second.id).toBe(first.id);
+    expect(second.created).toBe(false);
+    const rows = await listOpenLoops(engine, { sourceIds: ['default'] });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].summary).toBe('Choose the launch date');
+    expect(rows[0].thread_id).toBeNull();
+    expect(rows[0].detector).toBe('manual');
+    expect(rows[0].evidence).toEqual(params.evidence);
+    await loopsCloseOp.handler(context, { id: first.id, status: 'done' });
+    expect(await op.handler(context, params)).toMatchObject({ id: first.id, applied: false });
+    expect(await op.handler(context, { ...params, last_activity_at: '2026-09-02T12:00:00Z' })).toMatchObject({ id: first.id, applied: true });
+  });
+
+  test('enforces remote source grants before dry runs and writes', async () => {
+    await expect(op.handler(ctx({ remote: true, sourceId: undefined }), params)).rejects.toMatchObject({ code: 'permission_denied' });
+    await expect(op.handler(ctx({ remote: true, dryRun: true }), { ...params, source_id: 'default' })).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(await op.handler(ctx({ remote: true }), params)).toMatchObject({ created: true, source_id: 'g1' });
+    expect(await listOpenLoops(engine, { sourceIds: ['default'] })).toHaveLength(0);
+  });
+
+  test('CLI call creates a queryable loop in the selected source', async () => {
+    let output = '';
+    await runCall(engine, ['--source', 'default', 'loops_upsert', JSON.stringify(params)], async (s) => { output = s; });
+    const receipt = JSON.parse(output);
+    expect(receipt.created).toBe(true);
+    const result = await openLoopsOp.handler(ctx({ sourceId: 'default' }), { group_by: 'none' }) as { loops: Array<{ id: number }> };
+    expect(result.loops.map((l) => l.id)).toContain(receipt.id);
+  });
+
+  test('local queries expose reconciliation identity and evidence; remote queries redact them', async () => {
+    await op.handler(ctx(), { ...params, thread_id: 'thread-example' });
+    for (const remote of [false, true]) {
+      const result = await openLoopsOp.handler(ctx({ remote }), { group_by: 'none' }) as { loops: Array<Record<string, unknown>> };
+      const row = result.loops[0];
+      if (remote) {
+        for (const key of ['source_id', 'dedup_key', 'thread_id', 'evidence']) expect(row).not.toHaveProperty(key);
+      } else {
+        expect(row).toMatchObject({ source_id: 'g1', dedup_key: `manual:${params.key}`, thread_id: 'thread-example', evidence: params.evidence });
+      }
+    }
+  });
+
+  test('rejects malformed data and dry runs do not persist', async () => {
+    for (const invalid of [{ summary: ' ' }, { loop_type: 'todo' }, { last_activity_at: 'yesterday' }, { evidence: [{ quote: 42 }] }]) {
+      await expect(op.handler(ctx(), { ...params, ...invalid })).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(await op.handler(ctx({ dryRun: true }), params)).toMatchObject({ dry_run: true });
+    expect(await listOpenLoops(engine, { sourceIds: ['g1'] })).toHaveLength(0);
   });
 });

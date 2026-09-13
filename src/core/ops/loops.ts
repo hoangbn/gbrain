@@ -21,6 +21,7 @@
 
 import { OperationError, type Operation, type OperationContext } from './contract.ts';
 import { resolveRequestedScope, sourceScopeOpts } from './context.ts';
+import { loopsUpsertOperation } from './loops-upsert.ts';
 import { validateSourceId } from '../utils.ts';
 import {
   addSuppression,
@@ -132,6 +133,10 @@ interface LoopView {
   confidence: number;
   page_slug: string | null;
   /** Trusted-local only. */
+  source_id?: string;
+  dedup_key?: string;
+  thread_id?: string | null;
+  evidence?: OpenLoopRow["evidence"];
   quote?: string;
   deep_link?: string;
 }
@@ -152,6 +157,10 @@ function loopView(l: OpenLoopRow, trusted: boolean, deepLinks: Map<string, strin
     page_slug: l.page_slug,
   };
   if (trusted) {
+    base.source_id = l.source_id;
+    base.dedup_key = l.dedup_key;
+    base.thread_id = l.thread_id;
+    base.evidence = l.evidence;
     const q = l.evidence.find((e) => e.quote)?.quote;
     if (q) base.quote = q;
     const link = deepLinks.get(`${l.id}`);
@@ -531,4 +540,4 @@ const loops_unmute: Operation = {
   },
 };
 
-export const loopsOperations: Operation[] = [open_loops, loops_close, loops_mute, loops_unmute];
+export const loopsOperations: Operation[] = [open_loops, loopsUpsertOperation, loops_close, loops_mute, loops_unmute];

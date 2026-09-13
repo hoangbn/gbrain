@@ -205,3 +205,35 @@ carry additive optional fields (`direction`, `due`, `counterparty`,
 Counterparties rank by open-loop count, due-date proximity, age of the
 oldest loop, and how connected the person is in your brain (backlink
 count). Deterministic — same data, same order.
+
+## Create loops from any source
+
+Callers that already identified outstanding work can use the public CLI:
+
+```bash
+gbrain call --source default loops_upsert '{"key":"meeting:release-decision","loop_type":"decision_pending","summary":"Choose the release date","last_activity_at":"2026-09-12T12:00:00Z","evidence":[{"page_slug":"meetings/planning","quote":"Choose the release date"}]}'
+gbrain loops list --source default --json
+```
+
+`key`, `loop_type`, `summary`, and `last_activity_at` are required. Reuse the same
+key when updating wording; keys are scoped to the selected existing source and
+namespaced separately from native Gmail detectors. Pass the actual evidence
+activity time, including timezone, on every retry. A closed loop reopens only
+when that timestamp advances. The receipt returns `id`, `created`, `applied`,
+and `source_id`; `applied: false` means a closed loop stayed closed.
+
+Optional fields: `counterparty_slug`, `counterparty_email`, `thread_id`,
+`page_slug`, `due_at`, and `evidence` (objects with `message_id`, `page_slug`,
+and/or `quote`). Evidence is caller-supplied, not independently verified. An
+update replaces summary and evidence (omitted evidence becomes empty); omitted
+optional references/deadline preserve existing values. This operation stores
+`detector: manual` and does not run a model or project facts/graph edges.
+
+The same `loops_upsert` operation is available on the full MCP tool surface
+with write scope and source-grant enforcement. Existing Google freshness
+checks describe Google sync only, not the freshness of caller-created loops.
+
+Trusted-local `open_loops` results include `source_id`, `dedup_key`,
+`thread_id`, and full `evidence`. To update a caller-created loop, strip the
+leading `manual:` from its dedup key and pass the remainder as `key`. Native
+detector identities are separate; caller upserts do not overwrite them.
