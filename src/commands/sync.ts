@@ -74,7 +74,7 @@ import { loadStorageConfig, findDbOnlyCollisions } from '../core/storage-config.
 // time. integrations.ts is side-effect-free at module load (pure recipe I/O
 // helpers), so a static import is safe here.
 import { getConfiguredCollectorOutputs } from './integrations.ts';
-import { printManagedSyncDiagnostic } from './sync-diagnostics.ts';
+import { printManagedSyncDiagnostic, printManagedSyncNotes } from './sync-diagnostics.ts';
 import { getDefaultSourcePath } from '../core/source-resolver.ts';
 // v0.41.32.0: stamp the durable newest-COMMIT timestamp at sync time so the
 // remote staleness path reads a column instead of shelling out to git.
@@ -277,6 +277,8 @@ export interface SyncResult {
    * bookmark advancement; rename the files to import them.
    */
   malformedSkipped?: number;
+  /** Managed sync: files skipped because another origin keeps their slug, and links derived after the checkpoint. */
+  slugCollisions?: import('../core/persistence/sync-discovery.ts').SyncSlugCollision[]; links?: import('../core/persistence/links-maintenance.ts').ManagedLinkExtraction;
   /**
    * Aggregated alias/undeclared explicit-type warnings (schema.type_warnings,
    * default on) — one entry per distinct non-canonical type this run.
@@ -292,6 +294,10 @@ export interface SyncResult {
    * the working tree was imported (detached HEAD or --working-tree).
    */
   uncommitted?: { added: number; modified: number; deleted: number };
+  /** Post-sync link/timeline extraction failure (A15); the affected pages stay stale. */
+  extract_error?: string;
+  /** #5050: full sync re-sealed unchanged pages at the safe-chunk fence (see RunImportResult.resealed). */
+  resealed?: import('./import.ts').RunImportResult['resealed'];
   /**
    * v0.41.13.0 partial-sync fields (only set when status === 'partial').
    *
@@ -355,6 +361,8 @@ export interface SyncOpts {
    * Threaded through performSync AND syncOneSource so `sync --all` honors it.
    */
   noSchemaPack?: boolean;
+  /** Processing options this caller set; an unfinished managed cursor supplies the rest (unset = all explicit). */
+  explicitProcessing?: Array<'noEmbed' | 'noExtract' | 'noSchemaPack'>;
   /**
    * v0.18.0 Step 5 — sync a specific named source. When set, sync reads
    * local_path + last_commit from the sources table (not the global
@@ -3901,6 +3909,7 @@ async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<Sy
       ` Run 'gbrain extract --stale${opts.sourceId ? ` --source-id ${opts.sourceId}` : ''}' to extract now.`,
     );
   }
+  let extractError: string | undefined;
   if (!opts.noExtract && totalChanges <= 100 && pagesAffected.length > 0) {
     try {
       const { extractLinksForSlugs, extractTimelineForSlugs, stampExtracted, slugsSafeToStamp } = await import('./extract.ts');
@@ -3924,7 +3933,14 @@ async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<Sy
         slugsSafeToStamp(linksResult, timelineResult)
           .map((slug) => ({ slug, source_id: opts.sourceId ?? 'default' })),
       );
-    } catch { /* extraction is best-effort */ }
+      const failed = [...(linksResult.errors ?? []), ...(timelineResult.errors ?? [])];
+      if (failed.length > 0) extractError = `${failed.length} page(s) not extracted, e.g. ${failed[0]!.slug}: ${failed[0]!.error}`;
+    } catch (e) {
+      extractError = e instanceof Error ? e.message : String(e);
+    }
+    // A15: best-effort (the import stands and failed pages stay stale for
+    // `extract --stale`), but never silent.
+    if (extractError) serr(`  Link/timeline extraction failed: ${extractError}. Run 'gbrain extract --stale${opts.sourceId ? ` --source-id ${opts.sourceId}` : ''}' after fixing it.`);
   }
 
   // v0.31.2: facts extraction now routes through the shared
@@ -4033,6 +4049,7 @@ async function performSyncInner(engine: BrainEngine, opts: SyncOpts): Promise<Sy
     malformedSkipped: malformedSkipped.length,
     ...(typeWarningsEnabled && typeWarnings.length > 0 ? { type_warnings: typeWarnings } : {}),
     ...(uncommittedDrift ? { uncommitted: uncommittedDrift } : {}),
+    ...(extractError ? { extract_error: extractError } : {}),
   };
 }
 
@@ -4469,6 +4486,7 @@ async function performFullSync(
     // topologies (codex re-review; same rationale as the incremental path).
     ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
     ...(result.type_warnings ? { type_warnings: result.type_warnings } : {}),
+    ...(result.resealed ? { resealed: result.resealed } : {}),
   };
 }
 
@@ -4651,6 +4669,8 @@ See also:
   const skipFailed = args.includes('--skip-failed');
   const retryFailed = args.includes('--retry-failed');
   const noSchemaPack = args.includes('--no-schema-pack'); // v0.41.37.0 #1569
+  const explicitProcessing = ([['--no-embed', 'noEmbed'], ['--no-extract', 'noExtract'], ['--no-schema-pack', 'noSchemaPack']] as const)
+    .filter(([flag]) => args.includes(flag)).map(([, key]) => key);
   const includeGitignored = args.includes('--include-gitignored');
   // Untracked-gap fix: --working-tree imports uncommitted working-tree state.
   // The config fallback (sync.include_working_tree) resolves inside
@@ -5118,7 +5138,7 @@ See also:
         dryRun, full, noPull,
         noEmbed: effectiveNoEmbed,
         noExtract,
-        skipFailed, retryFailed, noSchemaPack,
+        skipFailed, retryFailed, noSchemaPack, explicitProcessing,
         includeGitignored,
         workingTree,
         sourceId: src.id,
@@ -5353,7 +5373,7 @@ See also:
   const singleSourceInterrupt = new AbortController();
   const onSingleSourceSigint = () => { try { singleSourceInterrupt.abort(new Error('SIGINT')); } catch { /* */ } };
   const opts: SyncOpts = {
-    repoPath, dryRun, full, noPull, noEmbed, noExtract, skipFailed, retryFailed, noSchemaPack, includeGitignored, workingTree, sourceId,
+    repoPath, dryRun, full, noPull, noEmbed, noExtract, skipFailed, retryFailed, noSchemaPack, explicitProcessing, includeGitignored, workingTree, sourceId,
     strategy: strategyArg, concurrency,
     srcSubpath,
     exclude: excludePatterns.length > 0 ? excludePatterns : undefined,
@@ -5992,4 +6012,5 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
       write(`  Re-run 'gbrain sync' to continue (last_commit unchanged; safe to retry).`);
       break;
   }
+  printManagedSyncNotes(result, write);
 }
