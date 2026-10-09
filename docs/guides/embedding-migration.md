@@ -74,10 +74,25 @@ even if a custom base URL still serves its old model.
    gate in [spend-controls](../operations/spend-controls.md)). Unlike the pure
    cost gates there, `spend.posture=tokenmax` does **not** bypass this one:
    this gate guards both destructive work and bounded provider attempts.
-   `--yes` confirms the operation; it does not waive the cap. Retries retain
-   pre-dispatch debits, including requests with uncertain outcomes. Raising
-   the total cap explicitly authorizes more work. Unknown pricing or a
-   missing conservative provider input ceiling refuses before dispatch.
+   `--yes` confirms the operation; it does not waive the cap. The plan prints a
+   **worst-case authorization** beside the estimate: every planned provider
+   request (probes, chunks per page, chunks that projection recovery will
+   rebuild, fact batches, smoke-check queries) at its
+   maximum input size, where a request's maximum is one token per UTF-8 byte
+   of its texts. A cap below the worst case (plus any debits a resumed run
+   already holds) refuses with `embedding_budget_below_worst_case` before any
+   provider call or vector change; the refusal names your cap, the worst case
+   and the exact `--max-cost-usd` value that covers it. Each attempt reserves
+   its maximum, then settles to the provider's reported usage, so the unused
+   headroom returns and retries and batch splits draw from it. A provider
+   token-limit rejection bills nothing and releases its reservation, so the
+   gateway's split of that batch fits inside the same worst case. A response
+   without usage, or a crash before settlement, keeps the maximum debit.
+   Usage above the reservation is debited, recorded as overshoot, and stops
+   further dispatch until you re-run with `--max-cost-usd`. A reranker without
+   a price is left out of the worst case with a warning; its probe refuses
+   without dispatch and the switch is reported as failed. Raising the total
+   cap explicitly authorizes more work. Unknown pricing refuses before dispatch.
 3. **Live probe.** After checking environment and embedding-enabled policy,
    one tiny embed against the TARGET provider before any
    vector invalidation — validates the API key, model id, and dimension
@@ -103,7 +118,8 @@ even if a custom base URL still serves its old model.
    in one transaction. It rebuilds **all three dim-pinned text-embedding-space
    columns** — `content_chunks.embedding`, `query_cache.embedding`, and
    `facts.embedding` — at the new width, preserving each column's type
-   (`vector` vs `halfvec`) and recreating its HNSW index. Missing any of the
+   (`vector` vs `halfvec`). Their HNSW indexes are not recreated here (see
+   step 7). Missing any of the
    three leaves it silently broken: a narrow `query_cache.embedding` makes
    every cache write and read fail *by design* (the cache swallows errors so
    it can never break search) for a permanent 0% hit rate, and a narrow
@@ -122,6 +138,21 @@ even if a custom base URL still serves its old model.
    path as `embed --facts --stale`, including same-width model swaps and
    facts-only brains. Expired, withdrawn, superseded and audit rows are not
    work. Unknown legacy fact provenance is never inferred from new config.
+   Active takes on live pages are re-embedded in the same drain (their
+   vectors record the model and claim text, and `takes.embedding` is resized
+   with the other text columns on a width change); the plan, `--status`
+   (`takes pending`) and the completion check all count them.
+7. **Build the vector index.** The transition in step 5 restores the btree
+   and partial indexes on `content_chunks.embedding` right away (the re-embed
+   needs them) and records every HNSW index it dropped on the rebuilt text
+   columns, including custom ones, as `deferred_ann_indexes` in the migration marker. After the re-embed drains,
+   the run prints `building vector index after re-embed (search runs unindexed
+   until done)` with progress and builds them one at a time: Postgres uses
+   `CREATE INDEX CONCURRENTLY` (writes continue), PGLite a plain build. Loading
+   vectors before building the graph is several times faster than inserting
+   each vector into a live HNSW index. A `vector` column above 2,000 dimensions
+   (`halfvec` above 4,000) gets no HNSW index (pgvector's cap; exact scans stay correct). The marker
+   clears only after every recorded index exists and is valid.
 
 ## Recovery
 
@@ -134,8 +165,8 @@ re-embedding is started automatically on upgrade. Existing page vectors with a
 matching model and a legacy NULL text hash remain searchable, including after a
 failed migration attempt; this does not relabel vectors from another model.
 
-Stop older GBrain mutation workers before repair; this release does not prove
-mixed-version mutation compatibility. Preserve their durable queued work.
+Stop older GBrain mutation workers before repair; mixed-version mutation is
+not supported. Preserve their durable queued work.
 Select the intended brain using the ordinary global `--brain` option. This
 migration is brain-wide: both `gbrain migrate embeddings` and `gbrain retrieval-upgrade`
 reject `--source` and `--slugs`, including `--flag=value`
@@ -156,19 +187,19 @@ cost cap finite and nonnegative. Values are never truncated or clamped. Pacing
 accepts bare `--pace` (balanced), `--pace=off|gentle|balanced|aggressive`, and
 `--pace-max-concurrency N` or `--pace-max-concurrency=N` with a positive safe
 integer. Empty or unknown pace modes refuse rather than falling back to off.
-Pacing's existing configuration/environment precedence is unchanged.
+Pacing keeps its usual configuration/environment precedence.
 
-Unsuccessful CLI JSON and local `migrate_embeddings` operation envelopes retain
-their existing status and reason fields and add a `recovery` object with the status
+Unsuccessful CLI JSON and local `migrate_embeddings` operation envelopes carry
+their status and reason fields plus a `recovery` object with the status
 command, this guide, and partial-state and authorization cautions. Human stderr
-prints the same guidance after the case-specific advice. The operation remains
-local-only and admin-scoped; its `failed` discriminator is unchanged. Reuse the same
+prints the same guidance after the case-specific advice. The operation is
+local-only and admin-scoped, and reports failure with its `failed` discriminator. Reuse the same
 brain selection when inspecting status; do not blindly retry or reset the migration marker.
 
 | Failure | Action before retrying | Partial state to inspect |
 | --- | --- | --- |
 | `locked` | Check the existing holder; let it finish or deliberately stop it, then inspect status. | A previous holder may have committed progress or debits. |
-| `refused` | Resolve the named environment mismatch or deliberately choose whether to resume or retarget. | An earlier migration and its authorization may still be live. |
+| `refused` | Resolve the named environment mismatch or deliberately choose whether to resume or retarget. For `embedding_budget_below_worst_case`, re-run with the printed `--max-cost-usd` value or keep the current model. | An earlier migration and its authorization may still be live. The budget refusal itself changed nothing. |
 | `probe_failed` (operation: `failed`) | Check provider configuration and the reported dimensions before authorizing another attempt. | An authorized probe debit may remain even when invalidation did not run. |
 | `apply_failed` (operation: `failed`) | Inspect the specific blocker first. Restore an archived source with `gbrain sources restore <id>` only after owner approval; unsealed unsupported projections need their original importer. Resolve configuration, database, or ownership errors before retrying. | Canonical repairs, schema/config changes, vectors, and debits may have committed in earlier phases. |
 | `retained_vectors_blocked` within `apply_failed` (operation: `failed`) | Inspect both the retained page-chunk/fact/take counts and the archived-page blocked-work count. Migration can lack an eligible rebuild path even when vectors are already missing. Preserve the data and obtain the owner's retention/recovery decision before retrying. | Refusal does not undo earlier committed progress or authorization debits. |
@@ -212,10 +243,12 @@ of prior debits. The CLI does not infer that a failure means zero writes.
    `gbrain migrate embeddings --to openai:text-embedding-3-small --dim 1536 --reranker off --max-cost-usd 1 --yes --json`.
    The dollar amount is an operator-chosen total limit, not a price quote.
    A batch size is not a spending cap. The preview character-based cost is
-   an estimate; admission reserves conservative per-attempt token ceilings.
+   an estimate; the cap must cover the printed worst-case authorization, and
+   each attempt reserves its maximum input size before settling to reported usage.
 4. An incomplete or failed apply exits nonzero. Read `--status` before
    repeating the same command. Already-correct chunks/facts are not sent
-   again. A crash, timeout or provider refusal does not refund a debit.
+   again. A crash, timeout or provider refusal without reported usage keeps
+   that attempt's maximum debit.
    If the cap is exhausted, fix the underlying provider problem and explicitly
    raise the **total** authorization to continue. Do not reset the marker.
    Projection recovery may have made durable progress even when migration
@@ -253,8 +286,8 @@ do that without a separately reviewed reconciliation of all later intent.
 
 After status reports completion, keep the same brain and source selection and
 check content you already know exists. Authorize any provider calls separately;
-a search on an embedded brain can contact its configured provider. In the
-network-isolated keyless fixture used for this release, these exact commands ran
+a search on an embedded brain can contact its configured provider. In a
+network-isolated keyless fixture, these exact commands ran
 against an existing synthetic page:
 
 ```bash
@@ -291,7 +324,9 @@ pages fail to embed), re-run the **same command**: chunks already embedded on
 the target are never re-embedded, the schema/config steps no-op, and the run
 continues where it stopped. An in-flight marker (`embedding_migration.state`
 in DB config) records the target; it is cleared only when the backlog drains
-to zero. Re-running with a DIFFERENT `--to` target while a migration is in
+to zero and the vector indexes are built. A kill during the index build
+resumes with the indexes not yet built; on Postgres an INVALID index left by an
+interrupted concurrent build is dropped and rebuilt. Re-running with a DIFFERENT `--to` target while a migration is in
 flight refuses and names both options: the exact resume command for the
 original target, or the same command with `--retarget` to abandon it
 deliberately (the marker records the superseded target in its history).
@@ -392,5 +427,5 @@ Local providers such as Ollama, llama-server and LM Studio can be explicit
 migration targets. Select the model actually served and its output width;
 changing a provider ID changes the embedding signature and is not proof that
 old vectors are compatible. Do not rewrite stored signatures to bypass the
-re-embed. Removed provider IDs and their former base-URL compatibility paths
-are no longer supported; use a supported recipe and an approved migration.
+re-embed. Retired provider IDs and their base-URL compatibility paths are not
+supported; use a supported recipe and an approved migration.

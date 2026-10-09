@@ -18,7 +18,7 @@ import { sanitizeRemoteBody } from '../src/core/remote-body.ts';
 import { serializePageToMarkdown } from '../src/core/markdown.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { syncLockId } from '../src/core/db-lock.ts';
-import { createConnectorFixture, options, json, sourceCheckpoint } from './helpers/connector-fixture.ts';
+import { createConnectorFixture, options, json, settleConnectorWrites, sourceCheckpoint } from './helpers/connector-fixture.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const { engines, env, source, boundSource, setup, teardown } = createConnectorFixture();
@@ -46,6 +46,7 @@ async function seed(engine: BrainEngine, bound = false, count = 1) {
   await withConnectorSync(engine, f.id, 'google', cfg, options, async managed => {
     for (let n = 1; n <= count; n++) await managed!.importMarkdown(`${slug(n)}.md`, content(n));
   });
+  await settleConnectorWrites(engine, f.id);
   return { ...f, cfg };
 }
 
@@ -78,7 +79,7 @@ test('historical repair preserves current body, facts, frontmatter and private r
     const revision = (await engine.readPageSnapshot(slug(1), { sourceId: f.id }))!.revision;
     expect(await runGoogleAttachmentBackfill(engine, f.id, f.cfg, {}, fetcher)).toMatchObject({ status: 'complete', processed: 0 });
     expect((await engine.readPageSnapshot(slug(1), { sourceId: f.id }))!.revision).toBe(revision);
-    expect(await engine.executeRaw("SELECT e.id FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE r.source_id=$1 AND r.intent->>'kind'='managed_connector_google_receipts' AND e.kind<>'git'", [f.id])).toHaveLength(0);
+    expect(await engine.executeRaw("SELECT e.id FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id WHERE r.source_id=$1 AND r.intent->>'kind'='connector_v2_google_receipts' AND e.kind<>'git'", [f.id])).toHaveLength(0);
   }
 }), 120_000);
 
@@ -172,7 +173,7 @@ test('withdrawal wins after receipt preparation but before real canonical public
     const f = await seed(engine, true);
     await runGoogleAttachmentBackfill(engine, f.id, f.cfg, {}, fetcher);
     await disposePersistenceConsumer(engine);
-    const [template] = await engine.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_connector_google_receipts' LIMIT 1", [f.id]);
+    const [template] = await engine.executeRaw<WriteRequest>("SELECT * FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='connector_v2_google_receipts' LIMIT 1", [f.id]);
     const snapshot = (await engine.readPageSnapshot(slug(1), { sourceId: f.id }))!;
     const [checkpoint] = await engine.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1", [template.intent!.checkpointKey]);
     const intent = structuredClone(template.intent!);

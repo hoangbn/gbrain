@@ -62,6 +62,7 @@ import type { BrainEngine } from './engine.ts';
 import type { ChunkInput, CRMode, Page } from './types.ts';
 import type { SourceRow } from './sources-ops.ts';
 import { installPageEmbeddings, readProjectionSnapshot, type ProjectionSnapshot } from './page-state/projections.ts';
+import { reconcileContextualEmbeddingInputs } from './page-state/contextual-proof.ts';
 import { digest } from './persistence/digest.ts';
 
 /**
@@ -288,6 +289,8 @@ export interface ReembedPageArgs {
    * calls. Embedding remains one batch after all synopses succeed.
    */
   chunkConcurrency?: number;
+  /** @internal Synopsis generator seam (benchmark caching/metering); production callers omit this. */
+  generateSynopsis?: typeof generatePerChunkSynopsis;
 }
 
 /**
@@ -328,6 +331,10 @@ export async function reembedPageWithContextualRetrieval(
           if (!sameProjection(prepared, current)) return false;
         }
         await tx.updatePageContextualRetrievalState(page.slug, page.source_id, mode, generation);
+        if (!embedded && mode === 'none' && page.contextual_retrieval_mode == null
+          && !Object.hasOwn(page.frontmatter ?? {}, 'embed_skip')) {
+          await reconcileContextualEmbeddingInputs(tx, prepared.snapshot, mode, generation);
+        }
         return true;
       });
       return installed ? null : superseded;
@@ -626,7 +633,7 @@ async function buildWrappedChunkText(opts: {
       }
       leaseAcquired = true;
     }
-    synopsisResult = await generatePerChunkSynopsis({
+    synopsisResult = await (args.generateSynopsis ?? generatePerChunkSynopsis)({
       documentText: sourceText,
       chunkText: c.chunk_text,
       pageTitle: page.title,
@@ -722,8 +729,11 @@ function readSourceTextWithFallback(page: Page, chunks: ChunkInput[]): string {
  * the import path (#3885: stored `sources set-cr-mode` must apply on
  * capture/reindex, not just the Minion backfill) and the conversation-parser
  * body reader (#3911: relative raw_transcript resolves against the OWNING
- * source's local_path). Throws when the source id is unknown.
+ * source's local_path). Throws SourceRowNotFoundError when the source id is
+ * unknown, so callers can tell a missing row from a failed read.
  */
+export class SourceRowNotFoundError extends Error {}
+
 export async function loadSourceRow(engine: BrainEngine, sourceId: string): Promise<SourceRow> {
   const rows = await engine.executeRaw<SourceRow>(
     `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at,
@@ -731,8 +741,9 @@ export async function loadSourceRow(engine: BrainEngine, sourceId: string): Prom
      FROM sources WHERE id = $1`,
     [sourceId],
   );
-  if (rows.length === 0) {
-    throw new Error(`Source not found: ${sourceId}`);
+  // A missing result set (unit-test engine doubles) reads as no row.
+  if (!rows?.length) {
+    throw new SourceRowNotFoundError(`Source not found: ${sourceId}`);
   }
   return rows[0];
 }

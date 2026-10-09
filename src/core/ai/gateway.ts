@@ -22,6 +22,7 @@
  */
 
 import { embed as aiEmbed, embedMany, generateObject, generateText, jsonSchema, type JSONSchema7, type Output } from 'ai';
+import { installAiSdkWarningWriter } from './sdk-warnings.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { listRecipes } from './recipes/index.ts';
@@ -31,9 +32,12 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
 
-import { truncateUtf8 } from '../text-safe.ts';
-import { BudgetTracker, type BudgetKind } from '../budget/budget-tracker.ts';
+import { DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, truncateEmbedInputs } from './embed-batch-plan.ts';
+export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
+import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
 import { failedCallUsage, recordOnTracker } from './budget-record.ts';
+import { chatWithFallback, normalizeChatFallbackChain } from './chat-fallback.ts';
+import { applyThinkingOff, thinkingOffMaxOutputTokens } from './thinking-off.ts';
 import type {
   AIGatewayConfig,
   EmbedMultimodalOpts,
@@ -56,15 +60,21 @@ import { parseLlmJson } from '../llm-json.ts';
 import type { BrainEngine } from '../engine.ts';
 import { dimsProviderOptions } from './dims.ts';
 import { hasAnthropicKey, stashGatewayAnthropicKeyFromEnv } from './anthropic-key.ts';
-import { AIConfigError, AITransientError, isStructuredOutputRejection, normalizeAIError } from './errors.ts';
+import { AIConfigError, AITransientError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
+import { isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { getProviderCapabilities } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
 import { loadConfig } from '../config.ts';
 import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
+import { redactProviderKeys } from './key-redact.ts';
+import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
+import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
 import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
+import { installAICallLogFromEnv } from './call-log.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
+installAiSdkWarningWriter();
 const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
 
 // ---- Gateway-wide AI-HTTP timeout (v0.42.20.0, #1762/#1775) ----
@@ -103,7 +113,6 @@ function withDefaultTimeout(caller: AbortSignal | undefined, timeoutMs: number):
   return caller ? AbortSignal.any([caller, timeout]) : timeout;
 }
 
-const MAX_CHARS = 8000;
 export { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './defaults.ts';
 import {
   DEFAULT_EMBEDDING_MODEL,
@@ -112,6 +121,8 @@ import {
   renderCanonicalMigrationCommands,
 } from './defaults.ts';
 import { logRerankFailure, type RerankFailureReason } from '../rerank-audit.ts';
+import { rerankViaDecide } from './decide/rerank-adapter.ts';
+import { runDecide, type DecideContext, type DecideRequest, type DecideResult } from './decide/index.ts';
 const DEFAULT_EXPANSION_MODEL = 'anthropic:claude-haiku-4-5-20251001';
 const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-4-6';
 // v0.35.0.0+: reranker runtime fallback. Used only when search.reranker.enabled
@@ -120,6 +131,8 @@ const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-4-6';
 // the mode bundles) — `voyage:rerank-2.5` since v0.48.2.
 
 let _config: AIGatewayConfig | null = null;
+/** #5137: provider auth errors echo keys; scrub every key in effect before the text leaves the gateway. */
+const redactKeys = (text: string): string => redactProviderKeys(text, _config?.env ?? {});
 const _modelCache = new Map<string, any>();
 
 /**
@@ -197,10 +210,6 @@ const _shrinkState = new Map<string, ShrinkEntry>();
 const SHRINK_FLOOR = 0.05;
 /** Successful batches needed before the factor heals back toward recipe default. */
 const SHRINK_HEAL_AFTER = 10;
-/** Default chars-per-token when a recipe omits it. Matches OpenAI tiktoken on English. */
-const DEFAULT_CHARS_PER_TOKEN = 4;
-/** Default safety factor when a recipe omits it. */
-const DEFAULT_SAFETY_FACTOR = 0.8;
 
 /**
  * v0.31.8 (D2 + D10): hard ceiling on Voyage response size, sized as
@@ -440,7 +449,8 @@ export function configureGateway(config: AIGatewayConfig): void {
     embedding_image_ocr_model: config.embedding_image_ocr_model,
     expansion_model: config.expansion_model ?? DEFAULT_EXPANSION_MODEL,
     chat_model: config.chat_model ?? DEFAULT_CHAT_MODEL,
-    chat_fallback_chain: config.chat_fallback_chain,
+    chat_fallback_chain: normalizeChatFallbackChain(config.chat_fallback_chain),
+    chat_fallback_on_refusal: config.chat_fallback_on_refusal,
     // v0.35.0.0+: reranker_model stays undefined when unset — reranker is
     // opt-in and pulling DEFAULT_RERANKER_MODEL into every gateway start
     // would silently register a third-party model id on brains that never
@@ -457,6 +467,7 @@ export function configureGateway(config: AIGatewayConfig): void {
   // since the last no_key audit row deserves a fresh once-per-process row.
   _noKeyNoticed.clear();
   warnRecipesMissingBatchTokens();
+  installAICallLogFromEnv();
 }
 
 /**
@@ -1073,7 +1084,7 @@ const voyageCompatFetch = (async (input: RequestInfo | URL, init?: RequestInit) 
         if ('dimensions' in parsed) {
           const dims = parsed.dimensions;
           delete parsed.dimensions;
-          if (typeof dims === 'number') parsed.output_dimension = dims;
+          if (typeof dims === 'number') applyVoyageOutputDimension(parsed, input, dims);
           mutated = true;
         }
         // Recover the SDK-stripped input_type (#1400) — opt-in, mirroring
@@ -1461,30 +1472,14 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
 const MIN_SUB_BATCH = 1;
 
 /**
- * #3875: default per-call item cap for `no_batch_cap` recipes (Ollama,
- * LiteLLM proxy). These recipes declare no static token/item cap because the
- * backend's capacity is user-launched — but the per-SDK-call
- * AI_EMBED_TIMEOUT_MS (60s default) then bounded a whole FILE's chunks in one
- * request. A slow local model (CPU Ollama) embedding a large file timed out
- * deterministically and every retry re-sent the same oversized batch. Capping
- * items per sub-batch makes the 60s timeout a per-BATCH budget: 16 chunks per
- * call finishes comfortably even on CPU-bound local models, and a genuinely
- * wedged provider still surfaces the timeout loudly on the first sub-batch.
- * An explicit `max_batch_items` on the recipe always wins over this default.
- *
- * @internal exported for tests; not part of the public gateway API.
- */
-export const NO_BATCH_CAP_SUB_BATCH_ITEMS = 16;
-
-/**
- * Embed many texts. Truncates to MAX_CHARS, then dispatches based on whether
+ * Embed many texts. Truncates to EMBED_MAX_CHARS, then dispatches based on whether
  * the recipe declares a per-batch token budget.
  *
  * Flow:
  * ```
  * embed(texts)
  *   ├─ resolve recipe + model
- *   ├─ truncate each text to MAX_CHARS (8000)
+ *   ├─ truncate each text to EMBED_MAX_CHARS (8000)
  *   ├─ read recipe.touchpoints.embedding.{max_batch_tokens, chars_per_token, safety_factor}
  *   │
  *   ├─ if max_batch_tokens declared (Voyage path):
@@ -1564,23 +1559,8 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   const resolveTarget = opts?.embeddingModel ?? getEmbeddingModel();
   const tracker = __budgetStore.getStore() ?? null;
   const { model, recipe, modelId } = await resolveEmbeddingProvider(resolveTarget);
-  const truncated = texts.map(t => truncateUtf8(t ?? '', MAX_CHARS));
+  const truncated = truncateEmbedInputs(texts);
 
-  // Reserve up front for the worst-case batch token count. Embeddings have
-  // no output rate, so maxOutputTokens=0. record() at the end uses the
-  // actual total reported by the SDK across all sub-batches.
-  if (tracker) {
-    const charsPerToken = recipe.touchpoints?.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN;
-    const totalChars = truncated.reduce((s, t) => s + t.length, 0);
-    const estimatedInputTokens = Math.ceil(totalChars / Math.max(charsPerToken, 1));
-    tracker.reserve({
-      modelId: `${recipe.id}:${modelId}`,
-      estimatedInputTokens,
-      maxOutputTokens: 0,
-      kind: 'embed',
-      label: 'gateway.embed',
-    });
-  }
   // Dim override (D10) — when caller passes `dimensions`, use it. Otherwise
   // fall back to the global cfg default. dimsProviderOptions throws a
   // clear AIConfigError when a Voyage flexible-dim model gets an
@@ -1594,131 +1574,64 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   );
   const expected = effectiveDims;
 
-  const embedding = recipe.touchpoints?.embedding;
   // GBRAIN_EMBED_MAX_BATCH_TOKENS (#3622): operator-declared cap for recipes
-  // that ship without one (ollama/llama-server/litellm declare no_batch_cap
-  // because real capacity depends on the operator's local server). Without
-  // any cap, a page's entire chunk set goes out as ONE request — on a serial
-  // local server that can outlive the embed timeout and starve the queue.
-  // Recipe-declared caps always win; invalid values are ignored. Read from
-  // the configure-time env snapshot (Codex C3), never process.env at call
-  // time — buildGatewayConfig folds the operator's process env into it.
+  // that ship without one. Read from the configure-time env snapshot (Codex
+  // C3), never process.env at call time; invalid values are ignored.
   const envCapRaw = parseInt(cfg.env?.GBRAIN_EMBED_MAX_BATCH_TOKENS ?? '', 10);
   const envCap = Number.isFinite(envCapRaw) && envCapRaw > 0 ? envCapRaw : undefined;
-  const maxBatchTokens = embedding?.max_batch_tokens ?? envCap;
-  const charsPerToken = embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN;
+  // #4616: empty inputs never reach the provider; screenEmbeddings refuses them per item.
+  const sent = sendableEmbeddingInputs(truncated);
+  const batches = sent.length ? planEmbedRequests(sent.map(i => truncated[i]!), recipe, effectiveSafetyFactor(recipe), envCap) : [];
 
-  // Pre-split is gated on max_batch_tokens. Recipes without it (e.g. OpenAI)
-  // ride the fast path: one embedMany call, no recursion safety net.
-  const tokenBatches = maxBatchTokens
-    ? splitByTokenBudget(truncated, Math.floor(maxBatchTokens * effectiveSafetyFactor(recipe)), charsPerToken)
-    : [truncated];
-
-  // Hard COUNT cap (e.g. llama-server's "maximum allowed batch size 32").
-  // Token budget can't bound item count, so re-split any oversized batch.
-  //
-  // #3875: recipes that declare `no_batch_cap` (Ollama, LiteLLM proxy) have
-  // NO static token cap AND no item cap, so a large file used to ride to the
-  // provider as ONE request — and the 60s AI_EMBED_TIMEOUT_MS (per SDK call)
-  // became a per-FILE budget. A slow local model embedding hundreds of chunks
-  // hit the timeout deterministically, and no amount of retrying could ever
-  // succeed. Default those recipes to a conservative item cap so the per-call
-  // timeout bounds a fixed amount of work; an explicit max_batch_items still
-  // wins.
-  const maxBatchItems =
-    embedding?.max_batch_items ??
-    (embedding?.no_batch_cap === true ? NO_BATCH_CAP_SUB_BATCH_ITEMS : undefined);
-  const batches = maxBatchItems
-    ? tokenBatches.flatMap(b => capBatchItems(b, maxBatchItems))
-    : tokenBatches;
+  // Reserve the worst-case batch tokens after every preflight that can throw
+  // (dims, batch planning), so a config error leaves no hold; record() below settles it.
+  const charsPerToken = recipe.touchpoints?.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN;
+  const totalChars = truncated.reduce((s, t) => s + t.length, 0);
+  const reservation = tracker?.reserve({
+    modelId: `${recipe.id}:${modelId}`, estimatedInputTokens: Math.ceil(totalChars / Math.max(charsPerToken, 1)), maxOutputTokens: 0, kind: 'embed', label: 'gateway.embed',
+  });
 
   const allEmbeddings: Float32Array[] = [];
   let _embedThrew = false;
+  // Provider-reported input tokens summed across sub-batches; null as soon as
+  // any sub-batch's provider did not report (all-or-nothing: a partial sum
+  // would undercharge the budget while looking measured).
+  let reportedTokens: number | null = 0;
   try {
     for (const batch of batches) {
       const result = await embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, opts);
-      allEmbeddings.push(...result);
+      allEmbeddings.push(...result.embeddings);
+      reportedTokens = reportedTokens !== null && result.reportedTokens !== null
+        ? reportedTokens + result.reportedTokens
+        : null;
     }
-    return allEmbeddings;
+    return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
   } catch (err) {
     _embedThrew = true;
     throw err;
   } finally {
     if (tracker) {
-      // Embed token usage is not surfaced by the AI SDK shape we use; charge
-      // based on the truncated input character count using the recipe's
-      // chars-per-token. On failure, A3 amended says charge the pessimistic
-      // estimate too — embed has no output side, so the input estimate IS
-      // the worst case.
-      const charsPerToken = recipe.touchpoints?.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN;
-      const totalChars = truncated.reduce((s, t) => s + t.length, 0);
+      // Charge what the provider reported (embedMany surfaces usage.tokens)
+      // when every sub-batch reported it; otherwise fall back to the
+      // chars-per-token estimate over the truncated input. On failure, A3
+      // amended says charge the pessimistic estimate — embed has no output
+      // side, so the input estimate IS the worst case.
+      const measured = !_embedThrew && reportedTokens !== null && reportedTokens > 0
+        ? reportedTokens
+        : null;
       recordOnTracker(tracker, {
         modelId: `${recipe.id}:${modelId}`,
+        reservation,
         requestedModelId: resolveTarget,
-        inputTokens: Math.ceil(totalChars / Math.max(charsPerToken, 1)),
+        inputTokens: measured ?? Math.ceil(totalChars / Math.max(charsPerToken, 1)),
         outputTokens: 0,
         embeddingDims: expected,
         kind: 'embed',
         label: _embedThrew ? 'gateway.embed.failed' : 'gateway.embed',
-        estimated: true,
+        estimated: measured === null,
       });
     }
   }
-}
-
-/**
- * Split texts into sub-batches that stay under the provided budget. Pure;
- * no module state. Exported for the adaptive-embed-batch test suite.
- *
- * @param texts - The texts to partition. Each text counts as
- *   `Math.ceil(text.length / charsPerToken)` tokens for budget purposes.
- * @param budgetTokens - The token ceiling for each sub-batch. Caller is
- *   responsible for applying any safety-factor shrink before passing in.
- * @param charsPerToken - Provider-specific character density. Defaults to
- *   `DEFAULT_CHARS_PER_TOKEN` (4) when omitted, matching OpenAI tiktoken.
- *
- * @internal exported for tests; not part of the public gateway API.
- */
-export function splitByTokenBudget(
-  texts: string[],
-  budgetTokens: number,
-  charsPerToken: number = DEFAULT_CHARS_PER_TOKEN,
-): string[][] {
-  const ratio = charsPerToken > 0 ? charsPerToken : DEFAULT_CHARS_PER_TOKEN;
-  const batches: string[][] = [];
-  let current: string[] = [];
-  let currentTokens = 0;
-
-  for (const text of texts) {
-    const estTokens = Math.ceil(text.length / ratio);
-    if (current.length > 0 && currentTokens + estTokens > budgetTokens) {
-      batches.push(current);
-      current = [];
-      currentTokens = 0;
-    }
-    current.push(text);
-    currentTokens += estTokens;
-  }
-  if (current.length > 0) batches.push(current);
-
-  return batches;
-}
-
-/**
- * Split a batch into sub-batches of at most `maxItems` inputs. Enforces a
- * hard COUNT cap that the token-budget split can't (many tiny inputs fit
- * under any token budget). Used for endpoints like llama.cpp's llama-server
- * that reject requests exceeding their launch batch size.
- *
- * @internal exported for tests; not part of the public gateway API.
- */
-export function capBatchItems(texts: string[], maxItems: number): string[][] {
-  if (maxItems <= 0 || texts.length <= maxItems) return [texts];
-  const batches: string[][] = [];
-  for (let i = 0; i < texts.length; i += maxItems) {
-    batches.push(texts.slice(i, i + maxItems));
-  }
-  return batches;
 }
 
 /**
@@ -1789,6 +1702,11 @@ export function __getShrinkStateForTests(recipeId: string): ShrinkEntry | undefi
 /**
  * Embed a single sub-batch with automatic halving on token-limit errors.
  * If the batch is already at MIN_SUB_BATCH and still fails, throws.
+ *
+ * `reportedTokens` is the provider's usage.tokens for this sub-batch (summed
+ * across halves when the batch split), or null when the provider did not
+ * report usage — the caller's budget record falls back to the chars-per-token
+ * estimate in that case.
  */
 async function embedSubBatch(
   texts: string[],
@@ -1798,13 +1716,10 @@ async function embedSubBatch(
   recipe: Recipe,
   modelId: string,
   opts?: EmbedOpts,
-): Promise<Float32Array[]> {
+): Promise<{ embeddings: Float32Array[]; reportedTokens: number | null }> {
   try {
     const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: `${recipe.id}:${modelId}`,
-      maxInputTokens: recipe.touchpoints.embedding?.max_batch_tokens
-        ?? (recipe.touchpoints.embedding?.max_input_tokens?.[modelId] !== undefined
-          ? recipe.touchpoints.embedding.max_input_tokens[modelId]! * texts.length : undefined),
-      maxOutputTokens: 0 }, () => _embedTransport({
+      maxInputTokens: embedRequestMaxInputTokens(texts, recipe, modelId), maxOutputTokens: 0 }, () => _embedTransport({
       model,
       values: texts,
       providerOptions: providerOpts,
@@ -1814,7 +1729,7 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(hasAIInvocationGuard() ? { maxRetries: 0 } : opts?.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
-    }), sdkInvocationUsage);
+    }), sdkInvocationUsage, err => isTokenLimitError(err) || isUnbilledEmbeddingRejection(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : null);
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
@@ -1834,15 +1749,19 @@ async function embedSubBatch(
 
     for (const embedding of result.embeddings) {
       if (Array.isArray(embedding) && embedding.length !== expectedDims) {
-        throw new AIConfigError(
-          `Embedding dim mismatch: model ${modelId} returned ${embedding.length} but schema expects ${expectedDims}.`,
-          `Run \`gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}\` or change models.`,
-        );
+        throw embeddingDimMismatchError(modelId, embedding.length, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}`,
+          { provider: recipe.id, baseUrl: _config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
       }
     }
 
     recordSubBatchSuccess(recipe);
-    return result.embeddings.map((e: number[]) => new Float32Array(e));
+    const usageTokens = (result as { usage?: { tokens?: unknown } }).usage?.tokens;
+    return {
+      embeddings: result.embeddings.map((e: number[]) => new Float32Array(e)),
+      reportedTokens: typeof usageTokens === 'number' && Number.isFinite(usageTokens) && usageTokens > 0
+        ? usageTokens
+        : null,
+    };
   } catch (err) {
     if (isAIInvocationPolicyError(err)) throw err;
     // On token-limit error, tighten the recipe's effective safety factor
@@ -1853,9 +1772,15 @@ async function embedSubBatch(
       const mid = Math.ceil(texts.length / 2);
       const left = await embedSubBatch(texts.slice(0, mid), model, providerOpts, expectedDims, recipe, modelId, opts);
       const right = await embedSubBatch(texts.slice(mid), model, providerOpts, expectedDims, recipe, modelId, opts);
-      return [...left, ...right];
+      return {
+        embeddings: [...left.embeddings, ...right.embeddings],
+        reportedTokens: left.reportedTokens !== null && right.reportedTokens !== null
+          ? left.reportedTokens + right.reportedTokens
+          : null,
+      };
     }
-    throw normalizeAIError(err, `embed(${recipe.id}:${modelId})`);
+    reportEmbeddingAuthFailure(recipe, err);
+    throw normalizeAIError(err, `embed(${recipe.id}:${modelId})`, redactKeys);
   }
 }
 
@@ -1867,9 +1792,12 @@ export async function embedOne(text: string, opts?: EmbedOpts): Promise<Float32A
 
 export async function embedQuery(
   text: string,
-  opts?: { embeddingModel?: string; dimensions?: number; abortSignal?: AbortSignal },
+  opts?: { embeddingModel?: string; dimensions?: number; abortSignal?: AbortSignal; queryPrefix?: string },
 ): Promise<Float32Array> {
-  const [v] = await embed([text], {
+  // #5691: instruction-style models (Qwen3-Embedding, e5, BGE, nomic) take a
+  // query instruction. The caller resolves it per brain (search/query-prefix.ts);
+  // documents are never prefixed.
+  const [v] = await embed([(opts?.queryPrefix ?? '') + text], {
     inputType: 'query',
     embeddingModel: opts?.embeddingModel,
     dimensions: opts?.dimensions,
@@ -2014,12 +1942,13 @@ export async function embedMultimodal(
       }), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
-      throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${parsed.modelId})`);
+      throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${parsed.modelId})`, redactKeys);
     }
 
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
+      const text = redactKeys(await res.text().catch(() => ''));
       if (res.status === 401 || res.status === 403) {
+        reportEmbeddingAuthFailure(recipe, { status: res.status });
         throw new AIConfigError(
           `Voyage multimodal returned ${res.status}: ${text || 'auth failed'}.`,
           `Re-export ${recipe.auth_env?.required[0]} or rotate the key at ${recipe.auth_env?.setup_url}.`,
@@ -2057,7 +1986,7 @@ export async function embedMultimodal(
     }
   }
 
-  return allEmbeddings;
+  return screenAlignedEmbeddings(allEmbeddings, `${recipe.id}:${parsed.modelId}`);
 }
 
 // Documentation pointer: callers must size-check before calling. Voyage caps
@@ -2160,12 +2089,13 @@ async function embedMultimodalOpenAICompat(
       }), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
-      throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${modelId})`);
+      throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${modelId})`, redactKeys);
     }
 
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
+      const text = redactKeys(await res.text().catch(() => ''));
       if (res.status === 401 || res.status === 403) {
+        reportEmbeddingAuthFailure(recipe, { status: res.status });
         const requiredKey = recipe.auth_env?.required[0];
         throw new AIConfigError(
           `${recipe.name} multimodal returned ${res.status}: ${text || 'auth failed'}.`,
@@ -2218,7 +2148,7 @@ async function embedMultimodalOpenAICompat(
     allEmbeddings.push(new Float32Array(row.embedding));
   }
 
-  return allEmbeddings;
+  return screenAlignedEmbeddings(allEmbeddings, `${recipe.id}:${modelId}`);
 }
 
 // ---- v0.36 cross-modal wave: query-side multimodal embedding + safe variant ----
@@ -2313,6 +2243,10 @@ export async function embedMultimodalSafe(
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
+      if (isEmbeddingZeroNormError(err)) {
+        err.vectors.forEach((v, i) => { if (v) embeddings[startIdx + i] = v; else failedIndices.push(startIdx + i); });
+        return;
+      }
       // AIConfigError = permanent misconfig. Retrying smaller won't help.
       if (lastError instanceof AIConfigError) {
         for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i);
@@ -2628,7 +2562,7 @@ export async function expand(query: string): Promise<string[]> {
   } catch (err) {
     if (isAIInvocationPolicyError(err)) throw err;
     // Expansion is best-effort: on failure, fall back to the original query alone.
-    const normalized = normalizeAIError(err, 'expand');
+    const normalized = normalizeAIError(err, 'expand', redactKeys);
     if (normalized instanceof AIConfigError) {
       console.warn(`[ai.gateway] expansion disabled: ${normalized.message}`);
     }
@@ -2870,6 +2804,8 @@ export function isThinkingModel(modelStr: string | undefined): boolean {
 export function defaultMaxOutputTokens(modelStr: string | undefined): number {
   return isThinkingModel(modelStr) ? THINKING_MODEL_MAX_OUTPUT_TOKENS : DEFAULT_MAX_OUTPUT_TOKENS;
 }
+/** The cap `chat({ thinking: 'off', maxTokens: requested })` sends (thinking-off.ts table); judge preflight estimates price with it. */
+export const thinkingOffOutputCap = (modelStr: string, requested: number): number => thinkingOffMaxOutputTokens(modelStr, requested, isThinkingModel(modelStr), THINKING_MODEL_MAX_OUTPUT_TOKENS);
 
 /**
  * Deep-serialize a tool output into a plain JSON value for the AI SDK v6
@@ -3057,6 +2993,8 @@ export interface ChatResult {
     output_tokens: number;
     cache_read_tokens: number;
     cache_creation_tokens: number;
+    /** A1: the reasoning subset of output_tokens, when the provider reported one. */
+    reasoning_tokens?: number;
   };
   /** "provider:modelId" string of the model that actually answered. */
   model: string;
@@ -3070,6 +3008,8 @@ export interface ChatResult {
   providerId: string;
   /** Raw provider metadata (Anthropic-specific cache fields, OpenAI finish_reason, etc.) for downstream callers that need it. */
   providerMetadata?: Record<string, any>;
+  /** Set when a `chat_fallback_chain` entry answered: the call's own model, which failed or refused (`model` names the one that ran). */
+  fallbackFrom?: string;
 }
 
 export interface ChatOpts {
@@ -3087,6 +3027,12 @@ export interface ChatOpts {
    */
   temperature?: number;
   abortSignal?: AbortSignal;
+  /**
+   * Replaces the default chat backstop (`GBRAIN_AI_CHAT_TIMEOUT_MS`, 300 s)
+   * for this call; `abortSignal` still composes (shorter wins). Set by
+   * callers that own a longer budget, such as a subagent turn (#4921).
+   */
+  timeoutMs?: number;
   /**
    * Per-call provider options keyed by recipe id, deep-merged LAST — after
    * the derived cache markers and configured `provider_chat_options` — so a
@@ -3116,6 +3062,19 @@ export interface ChatOpts {
   responseSchema?: { name: string; description?: string; schema: Record<string, unknown> };
   /** Caller purpose (`skillopt.judge`, …) stamped on the BudgetTracker ledger row. */
   purpose?: string;
+  /**
+   * `'off'` turns thinking off for this call on routes with a per-call switch
+   * (native Anthropic, DeepSeek, OpenRouter DeepSeek), replacing a configured
+   * thinking object; elsewhere a thinking-by-default model keeps thinking and
+   * gets the thinking output headroom instead (see `thinking-off.ts`).
+   */
+  thinking?: 'off';
+  /**
+   * `false` pins the call to its own model: `chat_fallback_chain` is not
+   * consulted (see `chat-fallback.ts`). Judge, critic and eval call sites set
+   * it so a verdict or score always comes from the model they named.
+   */
+  allowFallback?: boolean;
 }
 
 /**
@@ -3294,7 +3253,7 @@ function instantiateChat(recipe: Recipe, modelId: string, cfg: AIGatewayConfig):
 /**
  * Map AI SDK's `finish_reason` (and provider-specific signals) to a provider-
  * neutral `stopReason`. This is the structural-signal layer that
- * `chatWithFallback` (commit 3) consults BEFORE any regex heuristic (per D8).
+ * `chatWithFallback` (chat-fallback.ts) consults BEFORE any regex heuristic (per D8).
  */
 function mapStopReason(
   finishReason: string | undefined,
@@ -3480,6 +3439,8 @@ export function toAISDKTools(tools: ChatToolDef[] | undefined): Record<string, a
 }
 
 export async function chat(opts: ChatOpts): Promise<ChatResult> {
+  const fallbackChain = opts.allowFallback === false ? undefined : _config?.chat_fallback_chain;
+  if (fallbackChain?.length) return chatWithFallback(opts, opts.model ?? getChatModel(), fallbackChain, chat, { onRefusal: _config?.chat_fallback_on_refusal !== false });
   const tracker = __budgetStore.getStore() ?? null;
   const modelStrEarly = opts.model ?? getChatModel();
 
@@ -3500,22 +3461,27 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
     }
   }
   const estimatedInputTokens = estimateChatInputTokens(opts);
-  const maxOutputTokens = opts.maxTokens ?? defaultMaxOutputTokens(modelStrEarly);
-  const chatRecord = { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat' };
+  const maxOutputTokens = opts.thinking === 'off' ? thinkingOffOutputCap(modelStrEarly, opts.maxTokens ?? defaultMaxOutputTokens(modelStrEarly)) : (opts.maxTokens ?? defaultMaxOutputTokens(modelStrEarly));
 
-  // TX5: reserve BEFORE the provider call. Throws BudgetExhausted on cost,
-  // runtime, or no_pricing (when cap is set). Pre-resolution model id is
-  // fine here — resolveChatProvider would map aliases the same way for the
-  // cost lookup. record() below uses the real result.model.
-  if (tracker) {
-    tracker.reserve({
-      modelId: modelStrEarly,
-      estimatedInputTokens,
-      maxOutputTokens,
-      kind: 'chat' as BudgetKind,
-      label: 'gateway.chat',
-    });
+  // TX5: reserve BEFORE the provider call (BudgetExhausted on cost, runtime,
+  // or no_pricing under a user cap) with the pre-resolution model id. record()
+  // settles the reservation by id; the finally frees an attempt that never
+  // billed (provider resolution failed, an invocation policy refused it).
+  const reservation = tracker?.reserve({ modelId: modelStrEarly, estimatedInputTokens, maxOutputTokens, kind: 'chat', label: 'gateway.chat' });
+  const chatRecord = { requestedModelId: modelStrEarly, purpose: opts.purpose, label: 'gateway.chat', reservation };
+  try {
+    return await chatAdmitted(opts, { tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord });
+  } finally {
+    tracker?.release(reservation);
   }
+}
+
+/** One admitted chat attempt: the provider call plus its budget record. */
+async function chatAdmitted(opts: ChatOpts, admitted: {
+  tracker: BudgetTracker | null; modelStrEarly: string; estimatedInputTokens: number; maxOutputTokens: number;
+  chatRecord: { requestedModelId: string; purpose?: string; label: string; reservation?: BudgetReservation };
+}): Promise<ChatResult> {
+  const { tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord } = admitted;
 
   // Test seam: when a test transport is installed, route through it without
   // touching provider resolution, AI SDK, or any network. See
@@ -3543,9 +3509,12 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
       threw = err;
       throw err;
     } finally {
-      recordOnTracker(tracker, res
-        ? { ...chatRecord, modelId: res.model ?? modelStrEarly, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens }
-        : { ...chatRecord, modelId: modelStrEarly, ...failedCallUsage(threw, { inputTokens: estimatedInputTokens, outputTokens: maxOutputTokens }) });
+      // A policy refusal never reached the provider: chat() releases its hold.
+      if (res || threw) {
+        recordOnTracker(tracker, res
+          ? { ...chatRecord, modelId: res.model ?? modelStrEarly, inputTokens: res.usage.input_tokens, outputTokens: res.usage.output_tokens }
+          : { ...chatRecord, modelId: modelStrEarly, ...failedCallUsage(threw, { inputTokens: estimatedInputTokens, outputTokens: maxOutputTokens }) });
+      }
     }
   }
 
@@ -3609,6 +3578,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   applyConfiguredChatProviderOptions(providerOptions, cfg, recipe.id, modelId);
   // Call-scoped options merge last so they win over configured siblings.
   providerOptions = deepMergeRecords(providerOptions, opts.providerOptions);
+  if (opts.thinking === 'off') applyThinkingOff(providerOptions, `${recipe.id}:${modelId}`);
 
   // Derive ONE canonical cache-control value AFTER config merging and reuse
   // it for every breakpoint (system block, last tool def, call-level). If
@@ -3681,13 +3651,13 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
     system: systemParam,
     messages: toModelMessages(repairToolPairing(opts.messages)) as any,
     tools: opts.tools && opts.tools.length > 0 ? tools : undefined,
-    maxOutputTokens: opts.maxTokens ?? defaultMaxOutputTokens(modelStr),
+    maxOutputTokens,
     ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
     output: out,
     // v0.42.20.0 — default a chat timeout (composes with the caller's signal,
     // shorter wins). Covers native-anthropic (the default provider + facts Haiku).
     // Fresh signal per attempt so the schemaless retry gets its own timeout.
-    abortSignal: withDefaultTimeout(opts.abortSignal, AI_CHAT_TIMEOUT_MS),
+    abortSignal: withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
   });
@@ -3755,6 +3725,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
     const { inputTokens: inTok, outputTokens: outTok } = normalizeSdkUsage(usage);
     _recordBudget({ inputTokens: inTok, outputTokens: outTok });
 
+    const reasoningTokens = usage.outputTokenDetails?.reasoningTokens ?? usage.reasoningTokens;
     const usageOut = {
       input_tokens: inTok,
       output_tokens: outTok,
@@ -3763,6 +3734,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
       // prompt_tokens_details.cached_tokens) surface cache hits.
       cache_read_tokens: Number(anthropicCache.cacheReadInputTokens ?? anthropicCache.cache_read_input_tokens ?? usage.cachedInputTokens ?? 0),
       cache_creation_tokens: Number(anthropicCache.cacheCreationInputTokens ?? anthropicCache.cache_creation_input_tokens ?? 0),
+      ...(typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens) ? { reasoning_tokens: reasoningTokens } : {}),
     };
     // #4218 success boundary: durable usage ledger (fire-and-forget, fail-open).
     recordChatUsage({
@@ -3787,7 +3759,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
     // Pessimistic fallback (A3 amended): when err.usage isn't there, charge
     // the worst-case ceiling — better to overcount on failure than under.
     _recordBudget(failedCallUsage(err, { inputTokens: estimatedInputTokens, outputTokens: maxOutputTokens }));
-    throw normalizeAIError(err, `chat(${recipe.id}:${modelId})`);
+    throw normalizeAIError(err, `chat(${recipe.id}:${modelId})`, redactKeys);
   }
 }
 
@@ -3846,6 +3818,10 @@ export interface ToolLoopOpts {
   cacheSystem?: boolean;
   /** Forwarded to every `chat()` turn; see `ChatOpts.purpose`. */
   purpose?: string;
+  /** Forwarded to every `chat()` turn; see `ChatOpts.allowFallback`. */
+  allowFallback?: boolean;
+  /** Forwarded to every `chat()` turn as `ChatOpts.timeoutMs`. */
+  turnTimeoutMs?: number;
 
   /** Crash-replay state. When set, the loop resumes from the recorded position. */
   replayState?: ToolLoopReplayState;
@@ -3995,6 +3971,8 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
           : opts.abortSignal,
         cacheSystem: opts.cacheSystem,
         purpose: opts.purpose,
+        allowFallback: opts.allowFallback,
+        timeoutMs: opts.turnTimeoutMs,
       });
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
@@ -4198,7 +4176,11 @@ export interface RerankInput {
   signal?: AbortSignal;
   /** Timeout in ms (default 5000). Search hot path; long stalls degrade UX. */
   timeoutMs?: number;
+  /** Provider-reported call facts (resolved model, score semantics, usage); System One reranker only. */
+  onMeta?: (meta: RerankMeta) => void;
 }
+
+export interface RerankMeta { model_resolved: string; score_semantics: 'rubric'; input_tokens: number; output_tokens: number; latency_ms: number; batches: number }
 
 export interface RerankResult {
   index: number;
@@ -4251,6 +4233,11 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
     );
   }
   const cfg = requireConfig();
+  if (tp.wire_format === 'typesafe-systemone') { // System One reranker: packed score questions via the decide core (#5178 contract)
+    if (recipe.authPresent && !recipe.authPresent(cfg.env)) { noKeyOnce(modelStr, 'TYPESAFE_API_KEY', input.query, input.documents.length); throw new RerankError(`Reranker ${modelStr} needs TYPESAFE_API_KEY (not set) — rerank skipped, results pass through unreranked.`, 'no_key'); }
+    return rerankViaDecide(input, { model: modelStr, modelId: parsed.modelId, maxPayloadBytes: tp.max_payload_bytes, defaultTimeoutMs: DEFAULT_RERANK_TIMEOUT_MS, tracker, transport: _rerankTransport ?? ((u, init) => fetch(u, init)),
+      url: `${applyOpenAICompatConfig(recipe, cfg).baseURL.replace(/\/$/, '')}${tp.path ?? '/systemone'}`, headers: { ...authToHeaders(applyResolveAuth(recipe, cfg, 'reranker')), 'Content-Type': 'application/json' } });
+  }
   // v0.48.2 `no_key` preflight — fail-open, audit-only, once per process per
   // model (see noKeyOnce). A recipe without a custom resolveAuth needs every
   // `auth_env.required` key in the gateway env snapshot; when one is missing
@@ -4321,19 +4308,14 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
   // leaking one projection per search on a keyless brain under a cost cap.
   // Reranker pricing resolves through the embedding pricing table (the default
   // model is priced); an unpriced custom reranker still hits the warn-once
-  // (no cap) / TX2 hard-fail (cap set) path. record() below settles it.
-  if (tracker) {
-    const totalChars = input.query.length + input.documents.reduce((s, d) => s + d.length, 0);
-    tracker.reserve({
-      modelId: modelStr,
-      // Honor the recipe's tokenizer density (Voyage declares ~1 char/token on
-      // dense payloads) so a cap cannot be under-reserved ~4× by CJK/JSON docs.
-      estimatedInputTokens: Math.ceil(totalChars / (recipe.touchpoints.embedding?.chars_per_token ?? 4)),
-      maxOutputTokens: 0,
-      kind: 'rerank',
-      label: 'gateway.rerank',
-    });
-  }
+  // (no cap) / TX2 hard-fail (cap set) path. record() below settles it by
+  // id; a policy refusal releases it in the finally. The estimate honors the
+  // recipe's tokenizer density (Voyage declares ~1 char/token on dense
+  // payloads) so a cap cannot be under-reserved ~4× by CJK/JSON docs.
+  const rerankChars = input.query.length + input.documents.reduce((s, d) => s + d.length, 0);
+  const reservation = tracker?.reserve({
+    modelId: modelStr, estimatedInputTokens: Math.ceil(rerankChars / (recipe.touchpoints.embedding?.chars_per_token ?? 4)), maxOutputTokens: 0, kind: 'rerank', label: 'gateway.rerank',
+  });
 
   // Timeout via AbortController; merges with caller-supplied signal.
   const ctrl = new AbortController();
@@ -4351,6 +4333,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
     const totalChars = input.query.length + input.documents.reduce((s, d) => s + d.length, 0);
     recordOnTracker(tracker, {
       modelId: modelStr,
+      reservation,
       inputTokens: Math.ceil(totalChars / 4),
       outputTokens: 0,
       kind: 'rerank',
@@ -4361,8 +4344,7 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
   };
   try {
     const transport: RerankTransport = _rerankTransport ?? ((u, init) => fetch(u, init));
-    const maxInputTokens = input.documents.reduce((sum, document) =>
-      sum + Buffer.byteLength(input.query, 'utf8') + Buffer.byteLength(document, 'utf8'), 0);
+    const maxInputTokens = rerankRequestMaxInputTokens(input.query, input.documents);
     const resp = await invokeAI({ operation: 'gateway.rerank', kind: 'rerank', model: modelStr, maxInputTokens }, () => transport(url, {
       method: 'POST',
       headers,
@@ -4420,8 +4402,18 @@ export async function rerank(input: RerankInput): Promise<RerankResult[]> {
     throw new RerankError(`rerank: ${msg}`, 'network');
   } finally {
     clearTimeout(t);
+    tracker?.release(reservation);
   }
 }
+
+// ---- Decide (System One; logic in src/core/ai/decide/) ----
+
+let _decideTransport: RerankTransport | null = null;
+/** Test seam for System One decide requests (same shape as the rerank seam). */
+export function __setDecideTransportForTests(fn: RerankTransport | null): void { _decideTransport = fn; }
+export function decideTransport(): RerankTransport { return _decideTransport ?? ((u, init) => fetch(u, init)); }
+/** One logical typed decision; see src/core/ai/decide/index.ts and docs/architecture/decide.md. */
+export function decide(req: DecideRequest, ctx: DecideContext): Promise<DecideResult> { return runDecide(req, ctx); }
 
 // ---- Future touchpoint stubs ----
 

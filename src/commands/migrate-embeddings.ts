@@ -1,4 +1,6 @@
 import type { BrainEngine } from '../core/engine.ts';
+import { currentExitCode } from '../core/cli-force-exit.ts';
+import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
 import { serr, slog } from '../core/console-prefix.ts';
 import {
   planEmbeddingMigration,
@@ -18,6 +20,7 @@ import {
   readMigrationStatus,
   verifySearchRoundTrip,
   MIGRATION_STATE_KEY,
+  DEFERRED_ANN_TABLES,
   type EmbeddingMigrationPlan,
   type MigrationVerify,
   type MigrationState,
@@ -27,7 +30,8 @@ import {
 } from '../core/embedding-migration.ts';
 import { tryAcquireDbLock, type DbLockHandle } from '../core/db-lock.ts';
 import { embedBackfillLockId, EMBED_BACKFILL_LOCK_TTL_MIN } from '../core/embed-backfill-lock.ts';
-import { PGVECTOR_HNSW_VECTOR_MAX_DIMS } from '../core/vector-index.ts';
+import { PGVECTOR_HNSW_VECTOR_MAX_DIMS, hnswIndexExpected } from '../core/vector-index.ts';
+import { annIndexValidity, buildDeferredAnnIndexes, canonicalChunkAnnIndex, mergeDeferredAnnIndexes, parseDeferredAnnIndexes } from '../core/embedding-ann-build.ts';
 import { redactPgUrl } from '../core/url-redact.ts';
 import { runEmbedCore, type EmbedResult, type parsePaceArgs } from './embed.ts';
 import { parseMigrateEmbeddingsFlags } from '../core/embedding-migration-cli.ts';
@@ -36,7 +40,8 @@ import { prepareEmbeddingProjections } from '../core/embedding-readiness.ts';
 import { assertRetainedEmbeddingRebuildability } from '../core/embedding-migration-retention.ts';
 import { embedStaleFacts } from '../core/embed-facts.ts';
 import { countStaleFactEmbeddings } from '../core/facts/embedding-identity.ts';
-import { authorizeMigrationBudget, assertMigrationLeases } from '../core/embedding-migration-budget.ts';
+import { authorizeMigrationBudget, assertMigrationLeases, ceilCents, MigrationBudgetRefusal, type MigrationBudgetRefusalDetails, type MigrationWorstCase } from '../core/embedding-migration-budget.ts';
+import { planMigrationWorstCase, MIGRATION_PROBE_TEXT, RERANKER_PROBE } from '../core/embedding-migration-worst-case.ts';
 import { withAIInvocationGuard } from '../core/ai/invocation-guard.ts';
 
 /**
@@ -68,8 +73,10 @@ Flags:
   --dim <N>               Target dimensions. Defaults to the provider recipe's
                           declared width; required when the recipe declares none.
   --dry-run               Plan + cost estimate only; change nothing.
-  --yes                   Skip the confirm prompt (required non-interactively).
-  --max-cost-usd <USD>    Total durable authorization; retries retain debits. Raise explicitly to renew.
+  --yes                   The user's approval (paid + destructive); without it a
+                          non-interactive run changes nothing and exits 3.
+  --max-cost-usd <USD>    Total durable authorization; must cover the printed worst case (or the run
+                          refuses before any change). Requests settle to reported usage; raise to renew.
   --json                  Machine-readable envelope on stdout.
   --no-embed              Apply schema + config + invalidation, but skip the
                           re-embed pass. Inspect --status, then rerun this migration
@@ -111,8 +118,8 @@ function renderPlan(ctx: MigrationPlanContext): string {
   lines.push(`  Brain: ${identity.engine} (${identity.target}); scope: brain-wide (all sources)`);
   lines.push(`  From: ${plan.from_model} (${plan.from_dims}d${plan.column_dims !== null && plan.column_dims !== plan.from_dims ? `; column is actually ${plan.column_dims}d` : ''})`);
   lines.push(`  To:   ${plan.to_model} (${plan.to_dims}d)`);
-  lines.push(`  Work: ${plan.chunks_to_embed} chunks, ${plan.facts_to_embed ?? 0} active facts; ${plan.blocked_projection_pages ?? 0} projection-blocked pages.`);
-  lines.push('  Paid authorization: --max-cost-usd is a durable total cap, conservatively debited before each attempt; unknown prices refuse.');
+  lines.push(`  Work: ${plan.chunks_to_embed} chunks to embed, ${plan.chunks_to_restamp} to restamp, ${plan.facts_to_embed ?? 0} active facts, ${plan.takes_to_embed ?? 0} active takes; ${plan.blocked_projection_pages ?? 0} projection-blocked pages.`);
+  lines.push('  Paid authorization: --max-cost-usd is a durable total cap; each attempt reserves its maximum input size and settles to reported usage; unknown prices refuse.');
   // DB-reality census: what pages say they were embedded with (env can lie
   // about From; the census cannot).
   if (plan.signature_census.length > 0) {
@@ -157,6 +164,10 @@ function renderPlan(ctx: MigrationPlanContext): string {
     lines.push(`          '${ctx.customSearchColumn}' (see doctor's embedding_column_registry check).`);
   }
   lines.push(`  Chunks to re-embed: ${plan.chunks_to_embed}${plan.null_signature_chunks > 0 ? ` (includes ${plan.null_signature_chunks} on pages with no recorded embedding signature)` : ''}`);
+  if (plan.chunks_to_restamp > 0) {
+    lines.push(`  Chunks to restamp: ${plan.chunks_to_restamp} (their vectors are already in the target space;`);
+    lines.push('          only the page signature is updated, with no provider call or cost).');
+  }
   if (plan.false_stamped_chunks > 0) {
     lines.push(`  False stamps: ${plan.false_stamped_chunks} embedded chunk(s) carry a non-target model under pages`);
     lines.push('          already stamped with the target signature — the run clears those stamps');
@@ -172,6 +183,17 @@ function renderPlan(ctx: MigrationPlanContext): string {
       ? `  Estimated cost: $${plan.est_cost_usd.toFixed(2)} (${plan.total_chars} chars at the ${plan.to_model} rate)`
       : `  Estimated cost: unknown — no pricing entry for ${plan.to_model}. Check the provider's pricing before proceeding.`,
   );
+  const worst = plan.worst_case_authorization;
+  lines.push(worst.usd === null
+    ? `  Worst-case authorization: unknown (${worst.requests} request(s); no price for ${plan.to_model}); paid dispatch refuses until priced.`
+    : `  Worst-case authorization: $${ceilCents(worst.usd).toFixed(2)} (${worst.requests} request(s) at maximum input size; retries and batch splits settle from the same headroom).`);
+  const unpricedReranker = worst.unpriced_models.filter(m => m !== plan.to_model);
+  if (worst.usd !== null && unpricedReranker.length) {
+    lines.push(`  WARNING: reranker ${unpricedReranker.join(', ')} has no price; its probe refuses without dispatch and the switch is reported as failed. The worst case above covers embeddings only.`);
+  }
+  if (worst.usd !== null && worst.prior_debited_usd > 0) {
+    lines.push(`  Prior debits: $${worst.prior_debited_usd.toFixed(4)} retained; --max-cost-usd must be at least $${ceilCents(worst.usd + worst.prior_debited_usd).toFixed(2)}.`);
+  }
   if (plan.resuming) {
     lines.push('  Resuming: a prior migration to this target was interrupted; continuing it.');
   }
@@ -245,21 +267,6 @@ function renderRerankerOutcome(outcome: RerankerOutcome): string[] {
   }
 }
 
-/** Single-keypress y/N confirm on stdin. Injectable for tests. */
-async function defaultConfirm(question: string): Promise<boolean> {
-  process.stderr.write(`${question} [y/N] `);
-  const stdin = process.stdin;
-  stdin.setRawMode?.(true);
-  stdin.resume();
-  const key: string = await new Promise((resolve) => {
-    stdin.once('data', (d) => resolve(d.toString()));
-  });
-  stdin.setRawMode?.(false);
-  stdin.pause();
-  process.stderr.write('\n');
-  return key.trim().toLowerCase().startsWith('y');
-}
-
 /**
  * One tiny embed against the TARGET provider, BEFORE any mutation: validates
  * the API key, the model id, and dimension support in a single call, so a bad
@@ -273,7 +280,7 @@ export async function probeTargetProvider(
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   try {
     const { embed } = await import('../core/ai/gateway.ts');
-    const vecs = await embed(['gbrain embedding migration probe'], {
+    const vecs = await embed([MIGRATION_PROBE_TEXT], {
       embeddingModel: toModel,
       dimensions: toDims,
     });
@@ -306,8 +313,8 @@ export async function probeTargetReranker(
   try {
     const { rerank } = await import('../core/ai/gateway.ts');
     const results = await rerank({
-      query: 'gbrain reranker migration probe',
-      documents: ['gbrain reranker migration probe document a', 'gbrain reranker migration probe document b'],
+      query: RERANKER_PROBE.query,
+      documents: [...RERANKER_PROBE.documents],
       model,
       timeoutMs: 8000,
     });
@@ -411,8 +418,11 @@ export interface RerankerOutcome {
   suggestion?: string | null;
 }
 
+/** The plan plus its worst-case authorization (#5680) and the same target's retained debits. */
+export type MigrationPlan = EmbeddingMigrationPlan & { worst_case_authorization: MigrationWorstCase & { prior_debited_usd: number } };
+
 export interface MigrationPlanContext {
-  plan: EmbeddingMigrationPlan;
+  plan: MigrationPlan;
   verify: MigrationVerify;
   envPresence: ReturnType<typeof detectEnvPresence>;
   /** env is set AND exactly pins the target (the notice-and-proceed case). */
@@ -435,6 +445,7 @@ export type MigrationFlowResult =
   | { status: 'refused_env'; warning: EnvOverrideWarning }
   | { status: 'probe_failed'; message: string }
   | { status: 'apply_failed'; reason: string }
+  | { status: 'refused_budget'; refusal: MigrationBudgetRefusalDetails }
   | {
       status: 'applied_no_embed';
       invalidated: number; cache_cleared: number;
@@ -515,6 +526,8 @@ export async function planMigrationFlow(
   // Reranker companion decision (D8) — throws a paste-ready message on an
   // invalid explicit --reranker value BEFORE anything destructive can run.
   const rerankerPlan = await resolveRerankerPlan(engine, plan.from_model, plan.to_model, opts.reranker);
+  const worstCase = await planMigrationWorstCase(engine, plan, { rerankerModel: rerankerPlan.action.kind === 'switch' ? rerankerPlan.action.to : undefined });
+  const priorDebitedUsd = marker.state && !inflightOther ? marker.state.budget?.debited_usd ?? 0 : 0;
 
   // Brain/DB identity (round-1 C1): make wrong-brain routing visible in every
   // transcript. Redacted — never print a raw connection string.
@@ -551,7 +564,8 @@ export async function planMigrationFlow(
     if (col && col !== 'embedding') customSearchColumn = col;
   } catch { /* informational */ }
 
-  return { plan, verify, envPresence, envMatchesTarget, inflightOther, rerankerPlan, identity, concurrentWriters, customSearchColumn };
+  return { plan: { ...plan, worst_case_authorization: { ...worstCase, prior_debited_usd: priorDebitedUsd } },
+    verify, envPresence, envMatchesTarget, inflightOther, rerankerPlan, identity, concurrentWriters, customSearchColumn };
 }
 
 /**
@@ -658,8 +672,15 @@ export async function executeMigrationFlow(
       return { status: 'apply_failed', reason: 'Embedding is disabled or its policy is invalid; no provider requests or migration invalidation performed. Review the selected brain embedding configuration before retrying.' };
     }
     await engine.transaction(async tx => { await assertOwned(tx); await assertRetainedEmbeddingRebuildability(tx, plan.to_dims, plan.to_model, plan); });
-    const debit = await authorizeMigrationBudget(engine, plan, opts.maxCostUsd, heldLocks,
-      ctx.rerankerPlan.action.kind === 'switch' ? ctx.rerankerPlan.action.to : undefined);
+    const rerankerModel = ctx.rerankerPlan.action.kind === 'switch' ? ctx.rerankerPlan.action.to : undefined;
+    let debit: Awaited<ReturnType<typeof authorizeMigrationBudget>>;
+    try {
+      debit = await authorizeMigrationBudget(engine, plan, opts.maxCostUsd, heldLocks, rerankerModel,
+        await planMigrationWorstCase(engine, plan, { rerankerModel }));
+    } catch (error) {
+      if (error instanceof MigrationBudgetRefusal) return { status: 'refused_budget', refusal: error.details };
+      throw error;
+    }
     return await withAIInvocationGuard(async call => {
       await assertOwned();
       const permit = await debit(call);
@@ -720,6 +741,7 @@ export async function executeMigrationFlow(
       catchUp: true,
       singleFlight: true,
       includeNullSignature: true,
+      takes: true,
       quiet: opts.quiet,
       heldLocks,
       assertOwned,
@@ -749,18 +771,21 @@ export async function executeMigrationFlow(
       includeNullSignature: true,
     });
     const remainingFacts = await countStaleFactEmbeddings(engine, plan.to_model, plan.to_dims);
+    const remainingTakes = await engine.countStaleTakes({ model: plan.to_model, dims: plan.to_dims });
     const finalReadiness = await prepareEmbeddingProjections(engine);
     const finalSources = (await engine.listAllSources({ includeArchived: true })).map(s => s.id).sort();
     const sourceChanged = JSON.stringify(sourceIds) !== JSON.stringify(finalSources);
     const configChanged = await engine.getConfig('embedding_model') !== plan.to_model
       || Number(await engine.getConfig('embedding_dimensions')) !== plan.to_dims;
     const chunkless = await engine.countChunklessPagesWithContent();
-    const remaining = remainingChunks + remainingFacts.count + finalReadiness.blocked + chunkless + (sourceChanged || configChanged ? 1 : 0);
+    const remaining = remainingChunks + remainingFacts.count + remainingTakes + finalReadiness.blocked + chunkless + (sourceChanged || configChanged ? 1 : 0);
 
     const base = {
       embedded: embedResult.embedded + embeddedFacts,
       facts_embedded: embeddedFacts,
       facts_remaining: remainingFacts.count,
+      takes_embedded: embedResult.takes?.embedded ?? 0,
+      takes_remaining: remainingTakes,
       blocked_projection_pages: finalReadiness.blocked,
       signatures_reconciled: reconciled,
       invalidated: applied.invalidated,
@@ -770,6 +795,8 @@ export async function executeMigrationFlow(
       reranker,
     };
     if (remaining === 0 && !embedResult.lock_lost) {
+      // #5088: ANN indexes are built only now, after the drain, and before the marker clears.
+      await buildMigrationAnnIndexes(engine, plan.to_dims, assertOwned);
       // Completion smoke check (D11): warn-don't-block self-retrieval. The
       // outcome is stamped into the completion marker (content-free) so
       // `--status` can READ it later without re-spending on live probes.
@@ -783,7 +810,7 @@ export async function executeMigrationFlow(
         envMatchesTarget: envFullyPinsTarget(plan.to_model, plan.to_dims), envPresent: detectEnvPresence().present,
       });
       if (!verified.complete) return { status: 'incomplete', remaining: Math.max(1,
-        verified.details.stale_wide + (verified.details.stale_facts ?? 0) + (verified.details.blocked_projection_pages ?? 0)), ...base };
+        verified.details.stale_wide + (verified.details.stale_facts ?? 0) + (verified.details.stale_takes ?? 0) + (verified.details.blocked_projection_pages ?? 0)), ...base };
       await assertOwned();
       await completeEmbeddingMigration(engine, plan, {
         verify_search: { status: verifySearch.status, samples: verifySearch.samples },
@@ -824,11 +851,78 @@ export async function executeMigrationFlow(
   }
 }
 
+/**
+ * #5088: build the marker's deferred ANN indexes, plus the canonical chunk
+ * index when the cap policy expects it and it is missing or INVALID. Each
+ * built index leaves the marker in its own transaction, so a kill resumes.
+ */
+async function buildMigrationAnnIndexes(engine: BrainEngine, targetDims: number, assertOwned: (tx?: BrainEngine) => Promise<void>): Promise<void> {
+  const canonical = canonicalChunkAnnIndex();
+  const expected = hnswIndexExpected('vector', targetDims) && await annIndexValidity(engine, canonical.name) !== true ? [canonical] : [];
+  await buildDeferredAnnIndexes(engine, {
+    targetDims,
+    readPending: async () => mergeDeferredAnnIndexes(parseDeferredAnnIndexes((await readMigrationState(engine)).state?.deferred_ann_indexes, DEFERRED_ANN_TABLES), expected),
+    writePending: pending => engine.transaction(async tx => {
+      await assertOwned(tx);
+      const raw = await tx.getConfig(MIGRATION_STATE_KEY);
+      if (raw) await tx.setConfig(MIGRATION_STATE_KEY, JSON.stringify({ ...JSON.parse(raw) as MigrationState, deferred_ann_indexes: pending }));
+    }),
+    assertOwned: () => assertOwned(),
+  });
+}
+
 export interface RunMigrateEmbeddingsOpts {
   /** Test seams. */
   confirm?: (question: string) => Promise<boolean>;
   isTTY?: boolean;
   exit?: (code: number) => never;
+}
+
+/**
+ * Consent gate (A4): effects paid + destructive. `spend.posture=tokenmax`
+ * covers only the paid part; the schema rebuild (existing vectors are
+ * dropped, retrieval is degraded until the re-embed finishes) still needs
+ * `--yes`. Spend stays bounded by the migration's own durable authorization
+ * (`--max-cost-usd` must cover the printed worst case), so the consent cap is
+ * not threaded into the run. No plan hash: the brain-wide target is fully
+ * named by the argv, and a resume re-runs the same command. Resolves false
+ * after a printed refusal.
+ */
+async function migrateConsent(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseMigrateEmbeddingsFlags>,
+  plan: MigrationPlan, opts: RunMigrateEmbeddingsOpts): Promise<boolean> {
+  if (!flags.yes) {
+    const { resolveSpendPosture } = await import('../core/spend-posture.ts');
+    if (await resolveSpendPosture(engine) === 'tokenmax') {
+      serr('  [migrate] spend.posture=tokenmax: the cost estimate above is informational; the destructive rebuild still needs the user\'s approval.');
+    }
+  }
+  const priceNote = plan.price_known ? `about $${plan.est_cost_usd.toFixed(2)}` : 'an unpriced amount';
+  const worstCase = plan.worst_case_authorization.usd;
+  const auth = await consentGate({
+    command: 'migrate embeddings',
+    effects: ['paid', 'destructive'],
+    actor: 'agent',
+    what: `Move the brain's embeddings to ${flags.to}${flags.dim !== undefined ? ` (${flags.dim}d)` : ''}`,
+    why: `Re-embeds ${plan.chunks_to_embed} chunk(s), ${plan.facts_to_embed ?? 0} fact(s) and ${plan.takes_to_embed ?? 0} take(s) with ${flags.to} (${priceNote}) so search runs in the new model's vector space; pages and facts are kept.`,
+    risk: 'Rebuilds the embedding column in place: existing vectors are dropped and vector search is degraded until the re-embed finishes '
+      + `(a killed run resumes with the same command; status: ${EMBEDDING_MIGRATION_RECOVERY.status_command}). `
+      + `Spends up to the --max-cost-usd authorization${worstCase !== null ? ` (worst case $${worstCase.toFixed(2)})` : ''} with the target provider.`,
+    user_message: `Switch your brain's embeddings to ${flags.to}? It re-embeds ${plan.chunks_to_embed} chunk(s) for ${priceNote}`
+      + `${worstCase !== null ? ` (at most $${worstCase.toFixed(2)})` : ''}; search is degraded until it finishes. Your pages and facts are kept.`,
+    argv: ['gbrain', 'migrate', 'embeddings', ...args.filter(a => a !== '--yes')],
+    preview_argv: ['gbrain', 'migrate', 'embeddings', ...args.filter(a => a !== '--yes' && a !== '--json'), '--dry-run', '--json'],
+    est_usd: plan.price_known ? plan.est_cost_usd : null,
+    args,
+  }, {
+    json: flags.json,
+    env: engineConsentEnv(engine, {
+      configuredCapUsd: flags.maxCostUsd ?? 0,
+      note: () => {},
+      ...(opts.isTTY !== undefined ? { interactive: opts.isTTY } : {}),
+      ...(opts.confirm ? { readLine: async ({ prompt }: { prompt: string }) => ({ kind: 'line' as const, text: (await opts.confirm!(prompt)) ? 'y' : 'n' }) } : {}),
+    }),
+  });
+  return auth !== null;
 }
 
 export async function runMigrateEmbeddings(
@@ -896,7 +990,7 @@ export async function runMigrateEmbeddings(
     console.log(`  File plane: ${filePlane ? `${filePlane.model ?? '(none)'} @ ${filePlane.dims ?? '?'}d` : '(no ~/.gbrain/config.json)'}`);
     console.log(`  DB plane:   ${report.db_plane.model ?? '(none)'} @ ${report.db_plane.dims ?? '?'}d`);
     console.log(`  Column:     content_chunks.embedding ${report.column_dims === null ? 'absent/unreadable' : `${report.column_dims}d`}${report.pinned_widths.map((p) => `; ${p.table} ${p.dims === null ? '?' : `${p.dims}d`}`).join('')}`);
-    console.log(`  Vectors:    ${report.missing_embeddings ?? '?'} chunk(s) missing; ${report.chunkless_pages ?? '?'} contentful page(s) without chunks; facts pending: ${report.facts_pending ?? 'n/a'}`);
+    console.log(`  Vectors:    ${report.missing_embeddings ?? '?'} chunk(s) missing; ${report.chunkless_pages ?? '?'} contentful page(s) without chunks; facts pending: ${report.facts_pending ?? 'n/a'}; takes pending: ${report.takes_pending ?? 'n/a'}`);
     console.log(`  Projection: ${report.blocked_projection_pages ?? '?'} page(s) blocked; bounded canonical recovery runs before invalidation.`);
     if (report.embed_skip_null_chunks !== null && report.embed_skip_null_chunks > 0) {
       console.log(`  Embed-skip: ${report.embed_skip_null_chunks} chunk(s) on embed_skip pages have NULL vectors — excluded from re-embedding by design (remove the frontmatter marker to re-embed them)`);
@@ -989,32 +1083,7 @@ export async function runMigrateEmbeddings(
     exit(0);
   }
 
-  // ── Consent gate. Unlike the pure cost gates in
-  // docs/operations/spend-controls.md, `spend.posture=tokenmax` does NOT
-  // bypass this one: posture waives the SPEND ceiling, and this gate also
-  // guards a destructive schema rebuild (existing vectors are dropped, and
-  // retrieval is degraded until the re-embed finishes). We honor the posture
-  // by marking the dollar figure informational, and still ask.
-  if (!flags.yes) {
-    const { resolveSpendPosture } = await import('../core/spend-posture.ts');
-    const posture = await resolveSpendPosture(engine);
-    if (posture === 'tokenmax') {
-      serr('  [migrate] spend.posture=tokenmax: the cost estimate above is informational.');
-      serr('  [migrate] Confirmation is still required — this rebuilds the embedding column (destructive, not just costly).');
-    }
-    const isTTY = opts.isTTY ?? Boolean(process.stdin.isTTY);
-    if (!isTTY) {
-      serr('Refusing to migrate without confirmation in a non-TTY environment. Re-run with --yes.');
-      exit(2);
-    }
-    const confirm = opts.confirm ?? defaultConfirm;
-    const priceNote = plan.price_known ? `~$${plan.est_cost_usd.toFixed(2)}` : 'an UNKNOWN amount';
-    const ok = await confirm(`Re-embed ${plan.chunks_to_embed} chunks and ${plan.facts_to_embed ?? 0} facts (${priceNote}) with total authorization ${flags.maxCostUsd === undefined ? 'retained from the existing run (required for new work)' : `$${flags.maxCostUsd}`}?`);
-    if (!ok) {
-      serr('Aborted. Nothing was changed.');
-      exit(1);
-    }
-  }
+  if (!(await migrateConsent(engine, args, flags, plan, opts))) return (opts.exit ?? ((value: number) => process.exit(value)))(currentExitCode());
 
   // ── Execute: locks → probe → apply → drain → reconcile → complete, all in
   // the shared orchestrator (identical semantics on the op path).
@@ -1045,7 +1114,7 @@ export async function runMigrateEmbeddings(
 
   // Refusals normalize to the op-envelope shape ({status:'refused', reason})
   // in their own cases below; everything else gets the generic envelope.
-  if (flags.json && result.status !== 'refused_env' && result.status !== 'refused_retarget') {
+  if (flags.json && result.status !== 'refused_env' && result.status !== 'refused_retarget' && result.status !== 'refused_budget') {
     console.log(JSON.stringify({ ...result, plan,
       ...(result.status !== 'completed' && result.status !== 'applied_no_embed' && { recovery: EMBEDDING_MIGRATION_RECOVERY }),
     }, null, 2));
@@ -1078,6 +1147,15 @@ export async function runMigrateEmbeddings(
       } else {
         serr(formatEnvOverrideWarning(result.warning));
       }
+      exit(1);
+      break;
+    }
+    case 'refused_budget': {
+      if (flags.json) {
+        console.log(JSON.stringify({ status: 'refused', reason: result.refusal.error, ...result.refusal, plan, recovery: EMBEDDING_MIGRATION_RECOVERY }, null, 2));
+      }
+      serr(result.refusal.message);
+      serr(`  Docs: ${result.refusal.docs}`);
       exit(1);
       break;
     }
