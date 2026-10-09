@@ -49,6 +49,7 @@ export const loopsUpsertOperation: Operation = {
   },
   mutating: true,
   scope: 'write',
+  outputRedaction: 'no_stored_text',
   handler: async (ctx, params) => {
     const parsed = input.safeParse(params);
     if (!parsed.success) throw new OperationError('invalid_params', parsed.error.message);
