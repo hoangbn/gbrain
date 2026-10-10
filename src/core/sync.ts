@@ -583,7 +583,7 @@ export function sanitizePathForDisplay(path: string): string {
  * It was the lone structural sibling missing from this list, so it leaked
  * into the index as a content page (slug `resolver`).
  */
-export const SYNC_SKIP_FILES = ['schema.md', 'index.md', 'log.md', 'README.md', 'RESOLVER.md'] as const;
+export const SYNC_SKIP_FILES = ['schema.md', 'index.md', 'log.md', 'README.md', 'RESOLVER.md', '_authoring.md'] as const;
 
 /**
  * #5186 (W14 P1.5b): `gbrain harden` scaffolds these at the source root as
