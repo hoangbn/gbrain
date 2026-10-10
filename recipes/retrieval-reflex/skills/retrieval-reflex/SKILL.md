@@ -1,10 +1,7 @@
 ---
 name: retrieval-reflex
-version: 0.1.0
+version: 0.1.1
 description: When/what to retrieve — open the brain page for a salient entity before answering from memory.
-# Reflex-only triggers (#4292): direct lookup questions ("who is", "tell
-# me about", ...) route to skills/query — this skill fires on the ambient
-# retrieve-before-answering reflex, not on explicit search requests.
 triggers:
   - "a named entity becomes the subject of the exchange"
   - "a brain-page pointer appeared in context"
@@ -59,5 +56,3 @@ bulk-loading the inner circle.
 If you've discussed a named person for more than a message without opening their
 page, open it now. The write side captures everything; the read side only helps
 if you actually look.
-
-See also: `skills/query/SKILL.md` (search the brain), `skills/brain-ops/SKILL.md`.
