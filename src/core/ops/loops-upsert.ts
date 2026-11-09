@@ -27,7 +27,8 @@ const input = z.object({
   }).strict()).max(50).default([]),
 });
 
-export const loopsUpsertOperation: Operation = {
+/** Factory so `loopsOperations` is the operation's single exporting module (build-operation-manifest). */
+export const loopsUpsertOperation = (): Operation => ({
   name: 'loops_upsert',
   description: 'Create or update an open loop from any source. Reuse a stable key and the actual ' +
     'evidence activity timestamp on retries. Closed loops reopen only for newer activity. ' +
@@ -73,4 +74,4 @@ export const loopsUpsertOperation: Operation = {
     });
     return { ...result, source_id: sourceId };
   },
-};
+});
