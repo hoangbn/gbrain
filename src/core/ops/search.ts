@@ -787,7 +787,7 @@ const query: Operation = {
     return_unit: RETURN_UNIT_PARAM,
     return_window: RETURN_WINDOW_PARAM,
     token_budget: { type: 'number', description: 'Evidence token cap.' },
-    expand: { type: 'boolean', description: 'Default true; false skips the LLM expansion.' },
+    expand: { type: 'boolean', description: 'Defaults to the search.expansion setting (off); true requests LLM expansion.' },
     detail: { type: 'string', description: 'low (compiled truth), medium (default) or high (all chunks).' },
     fields: FIELDS_PARAM,
     mode: { type: 'string', description: 'Local callers only.' },
@@ -812,7 +812,10 @@ const query: Operation = {
   },
   handler: async (ctx, p) => {
     const startedAt = Date.now();
-    const expand = p.expand !== false;
+    const modeInput = await loadSearchModeConfig(ctx.engine);
+    const expand = typeof p.expand === 'boolean' ? p.expand : resolveSearchMode({
+      mode: resolvePerCallMode(ctx, p.mode) ?? modeInput.mode, overrides: modeInput.overrides,
+    }).expansion;
     const detail = (p.detail as 'low' | 'medium' | 'high') || undefined;
     const queryText = p.query as string | undefined;
     // #3985: validated multi-type filter (text path; the image-similarity

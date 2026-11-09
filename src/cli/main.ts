@@ -2553,6 +2553,8 @@ async function prepareConnectedDispatch(command: string, args: string[]): Promis
     }
   }
 
+  if (command === 'config' && await (await import('../commands/config-delegate.ts')).maybeDelegateRuntimeConfig(args)) return null;
+
   // These handlers already call their MCP twin on a thin client and never touch
   // the engine there; run them engine-free instead of opening one (#5102).
   if ((command === 'salience' || command === 'anomalies' || command === 'graph-query' || command === 'whoknows' || command === 'founder') &&

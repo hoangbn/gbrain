@@ -24,7 +24,7 @@ beforeAll(async () => {
 
 afterAll(async () => { await engine.disconnect(); });
 
-describe('operation expansion remains independent of mode bundles', () => {
+describe('query expansion follows the configured default', () => {
   for (const mode of ['conservative', 'balanced', 'tokenmax'] as const) {
     for (const override of ['true', 'false']) {
       test(`${mode}, search.expansion=${override}: query default, explicit opt-out and search`, async () => {
@@ -49,8 +49,9 @@ describe('operation expansion remains independent of mode bundles', () => {
               query: 'Zirconiumneedle', ...(expand === undefined ? {} : { expand }),
             });
             expect(JSON.stringify(results)).toContain('notes/expansion-example');
-            expect(options.at(-1)?.expansion).toBe(expand !== false);
-            expect(typeof options.at(-1)?.expandFn).toBe(expand === false ? 'undefined' : 'function');
+            const expected = expand ?? override === 'true';
+            expect(options.at(-1)?.expansion).toBe(expected);
+            expect(typeof options.at(-1)?.expandFn).toBe(expected ? 'function' : 'undefined');
             expect(meta.retrieval).toMatchObject({ expansion_applied: false, vector_enabled: false });
           }
           const count = options.length;
@@ -62,8 +63,8 @@ describe('operation expansion remains independent of mode bundles', () => {
           }
           const report = await buildModesReport(engine);
           expect(report.resolved.expansion.value).toBe(override === 'true');
-          expect(report.per_call_note).toContain('default on in every mode');
-          expect(report.per_call_note).toContain('Neither inherits `search.expansion`');
+          expect(report.per_call_note).toContain('off by default');
+          expect(report.per_call_note).toContain('inherits `search.expansion`');
           const text = searchCommand.formatModesText(report);
           expect(text.indexOf('`query` op')).toBeLessThan(text.indexOf('Resolved knobs:'));
         } finally {

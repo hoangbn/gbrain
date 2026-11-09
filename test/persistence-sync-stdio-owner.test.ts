@@ -84,6 +84,65 @@ test('actual CLI sync and page reads delegate to a real non-serve stdio owner be
   expect(inspectLockHolder(databasePath).pid).toBe(owner!.pid);
 },90000);
 
+// Config is CLI-only, unlike the page/sync routes above. Without pre-connect delegation these real calls hit pglite_busy.
+// The existing owner fixture and native command are production paths; no test-only routing seam is needed.
+test('runtime config setters and proven reads use the real resident owner without replacing its connection',async()=>{
+  const get=async(key:string)=>{
+    const result=await cli(['config','get',key]);
+    expect({code:result.code,err:result.err}).toMatchObject({code:0});
+    return result;
+  };
+  const disabled=await cli(['config','set','embedding_disabled','true']);
+  expect({code:disabled.code,err:disabled.err}).toMatchObject({code:0});
+  expect((await get('embedding_disabled')).out.trim()).toBe('true');
+  expect(JSON.parse(readFileSync(join(home,'.gbrain','config.json'),'utf8')).embedding_disabled).toBe(true);
+  for(const key of ['embedding_disabled','facts.extraction_enabled','auto_chronicle']){
+    const saved=await cli(['config','set',key,'false']);
+    expect({code:saved.code,err:saved.err}).toMatchObject({code:0});
+    const current=await get(key);
+    expect(current.out.trim()).toBe('false');
+    expect(current.err).toContain(key==='embedding_disabled'?'[config] source: effective value (file: unset, db: false)':'[config] source: db plane');
+  }
+  expect(JSON.parse(readFileSync(join(home,'.gbrain','config.json'),'utf8')).embedding_disabled).toBeUndefined();
+  const invalid=await cli(['config','set','embedding_disabled','invalid']);
+  expect(invalid.code).not.toBe(0);
+  expect((await get('embedding_disabled')).out.trim()).toBe('false');
+  expect(inspectLockHolder(databasePath).pid).toBe(owner!.pid);
+},90000);
+
+test('resident runtime config rejects non-CLI credentials, unrelated keys and extra parameters',async()=>{
+  const socket=persistenceSocketPathForConfig(config)!,cap=await requestPersistenceCapabilities(socket);
+  const registration=JSON.parse(readFileSync(join(home,'.gbrain','persistence',`${cap.brain_id}.stdio.json`),'utf8'));
+  await expect(requestPersistenceAdministration(socket,{version:1,kind:'administration',brain_id:cap.brain_id,
+    operation:'runtime_config_get',params:{key:'embedding_disabled'},registration:{...registration,lane:'cli'}}))
+    .rejects.toMatchObject({code:'permission_denied'});
+  await withEnv(env,async()=>{
+    const cliRegistration=readPersistenceCliRegistration(cap.brain_id);
+    for(const params of [{key:'openai_api_key'},{key:'embedding_disabled',remote:false}]){
+      await expect(requestPersistenceAdministration(socket,{version:1,kind:'administration',brain_id:cap.brain_id,
+        operation:'runtime_config_get',params,registration:cliRegistration})).rejects.toMatchObject({code:'invalid_params'});
+    }
+  });
+  expect(inspectLockHolder(databasePath).pid).toBe(owner!.pid);
+});
+
+// A Docker client's PID namespace cannot test the resident's PID. The live socket must remain discoverable.
+// Existing owner tests share one namespace; this uses real metadata and IPC without changing kernel ownership.
+test.if(process.platform==='linux')('runtime config remains delegated when the resident PID is in another namespace',async()=>{
+  const path=join(databasePath,'.gbrain-lock','lock'),before=readFileSync(path,'utf8');
+  const metadata=JSON.parse(before);
+  try{
+    writeFileSync(path,JSON.stringify({...metadata,pid:2147483647,pid_ns:metadata.pid_ns+'-foreign'}));
+    expect(inspectLockHolder(databasePath)).toMatchObject({held:true});
+    const saved=await cli(['config','set','embedding_disabled','false']);
+    expect({code:saved.code,err:saved.err}).toMatchObject({code:0});
+    const current=await cli(['config','get','embedding_disabled']);
+    expect({code:current.code,err:current.err}).toMatchObject({code:0});
+    expect(current.out.trim()).toBe('false');
+  }finally{writeFileSync(path,before);}
+  expect(inspectLockHolder(databasePath).pid).toBe(owner!.pid);
+},90000);
+
 test('extract --stale delegates to the resident owner, and the delegated sync already stamped its pages',async()=>{
   const preview=await cli(['extract','--stale','--source-id','workspace','--dry-run','--json']);
   expect({code:preview.code,err:preview.err}).toMatchObject({code:0});

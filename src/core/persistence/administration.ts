@@ -100,6 +100,17 @@ const transferStatusFix = (sourceId: string) =>
 
 export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
   params: Record<string, unknown>, config?: GBrainConfig, embeddingRetryPolicy: 'owner' | 'mounted_database' = 'owner'): Promise<Record<string, unknown>> {
+  if (operation === 'runtime_config_get' || operation === 'runtime_config_set') {
+    const writer = currentVerifiedLocalWriter();
+    if (!writer || writer.remote || writer.principal.kind !== 'local_cli') throw trustedCliRequired('Runtime settings require this brain\'s authenticated local CLI registration.');
+    keys(params, operation === 'runtime_config_set' ? ['key', 'value'] : ['key']);
+    const { isRuntimeSettingKey, readRuntimeSetting, writeRuntimeSetting, runtimeSettingsHostPlane } = await import('../runtime-settings.ts');
+    if (!isRuntimeSettingKey(params.key)) throw invalid('Unsupported resident runtime setting.', 'Use embedding_disabled, facts.extraction_enabled or auto_chronicle.');
+    const hostPlane = runtimeSettingsHostPlane();
+    if (operation === 'runtime_config_get') return { ...await readRuntimeSetting(engine, params.key, hostPlane) };
+    if (typeof params.value !== 'string') throw invalid('A string setting value is required.', 'Pass the value after the key on gbrain config set.');
+    return { messages: await writeRuntimeSetting(engine, params.key, params.value, hostPlane, config) };
+  }
   if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
   if (operation === 'writer_reconcile_apply') return (await import('./reconcile.ts')).runReconcileApply(engine, params);
   if (operation === 'writer_reconcile_audit') return (await import('./reconcile-audit.ts')).runReconcileAudit(engine, params);

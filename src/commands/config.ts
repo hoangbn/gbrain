@@ -14,6 +14,7 @@ import { redactPgUrl } from '../core/url-redact.ts';
 import { PUBLISH_GATE_KEYS } from '../mcp/publish-gates.ts';
 import { isConsentConfigKey, setConsentPreapproval, unsetConsentPreapproval } from '../core/consent-preapproval.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../core/persistence/admin-contract.ts';
+import { isRuntimeSettingKey, readRuntimeSetting, writeRuntimeSetting, runtimeSettingsHostPlane } from '../core/runtime-settings.ts';
 import { CONFIG_SUBCOMMANDS, ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
 import {
   SELF_UPGRADE_CONFIG_LEAVES,
@@ -149,22 +150,9 @@ async function setEmbeddingDisabled(engine: BrainEngine, value: string): Promise
     console.error(`[config] ${EMBEDDING_DISABLED_KEY} must be true or false (got '${value}'). Nothing was written.`);
     process.exit(1);
   }
-  const { loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
-  const hostPlane = await hostBrainSelected();
+  for (const message of await writeRuntimeSetting(engine, EMBEDDING_DISABLED_KEY, value, await hostBrainSelected())) console.log(message);
+  const { loadConfigFileOnly } = await import('../core/config.ts');
   const cfg = loadConfigFileOnly();
-  if (hostPlane && cfg) {
-    if (normalized === 'true') cfg.embedding_disabled = true;
-    else delete cfg.embedding_disabled;
-    saveConfig(cfg);
-  }
-  try {
-    await engine.setConfig(EMBEDDING_DISABLED_KEY, normalized);
-  } catch (e) {
-    console.error(`[config] ERROR: ${hostPlane ? 'file plane written but ' : ''}the DB-plane write failed (${e instanceof Error ? e.message : String(e)}).`);
-    console.error(`[config] The planes now disagree and embedding stays off while either says true — re-run this command once the database is reachable.`);
-    process.exit(1);
-  }
-  console.log(`Set ${EMBEDDING_DISABLED_KEY} = ${normalized} (${hostPlane ? 'file + db planes' : 'db plane only — mounted brain'})`);
   if (normalized === 'false' && cfg && !cfg.embedding_model?.trim()) {
     const { embeddingEnablement } = await import('../core/readiness.ts');
     const { shellQuote } = await import('../core/agent-output.ts');
@@ -191,15 +179,8 @@ async function unsetEmbeddingDisabled(engine: BrainEngine): Promise<void> {
 
 /** The effective `embedding_disabled` and where it comes from; null when neither plane holds it. */
 async function effectiveEmbeddingDisabled(engine: BrainEngine): Promise<{ value: boolean; note: string } | null> {
-  const file = loadConfig()?.embedding_disabled;
-  const db = await engine.getConfig(EMBEDDING_DISABLED_KEY);
-  if (file === undefined && db === null) return null;
-  const value = file === true || db === 'true';
-  const planes = `file: ${file === undefined ? 'unset' : String(file)}, db: ${db ?? 'unset'}`;
-  const agree = db === null || file === undefined || String(file === true) === db;
-  return { value, note: agree
-    ? `effective value (${planes}); either plane's true turns embedding off`
-    : `planes disagree (${planes}); embedding stays off while either says true. Re-sync: gbrain config set ${EMBEDDING_DISABLED_KEY} <true|false>` };
+  const result = await readRuntimeSetting(engine, EMBEDDING_DISABLED_KEY, await hostBrainSelected());
+  return result.value === null ? null : { value: result.value === 'true', note: result.note };
 }
 
 const SCHEMA_PACK_SOURCE_LABEL: Record<string, string> = {
@@ -235,14 +216,7 @@ async function effectiveSchemaPack(engine: BrainEngine): Promise<{ value: string
  * mutating host state); doctor's plane-compare names the re-sync if the
  * HOST's own planes ever diverge. */
 async function hostBrainSelected(): Promise<boolean> {
-  try {
-    const { resolveBrainId } = await import('../core/brain-resolver.ts');
-    const { HOST_BRAIN_ID } = await import('../core/brain-registry.ts');
-    const { getCliOptions } = await import('../core/cli-options.ts');
-    return resolveBrainId(getCliOptions().brain ?? null) === HOST_BRAIN_ID;
-  } catch {
-    return false;
-  }
+  return runtimeSettingsHostPlane();
 }
 
 async function restampVisibilityPosture(newRaw: string | null): Promise<void> {
@@ -403,8 +377,10 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   }
   if (key.startsWith('persistence.')) await (await import('./config/preparation-keys.ts')).refuseInvalidPreparationValue(engine, key, value);
   if (key.startsWith('facts.')) await (await import('./config/facts-values.ts')).refuseInvalidFactsConfigValue(key, value);
-  await engine.setConfig(key, value);
-  if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
+  if (isRuntimeSettingKey(key)) {
+    const messages = await writeRuntimeSetting(engine, key, value, await hostBrainSelected());
+    for (const message of messages.slice(0, -1)) console.log(message);
+  } else await engine.setConfig(key, value);
   if (!key.startsWith('decide.slots.')) return;
   try {
     const { printEffectiveModeLines } = await import('./decide.ts');
@@ -427,21 +403,6 @@ async function refuseInvalidChronicleValue(key: string, value: string, force: bo
   }
   const err = validateChronicleConfigValue(key, value);
   if (err) { console.error(`[config] ${err}`); process.exit(1); }
-}
-
-/**
- * #5876: an explicit `config set auto_chronicle` answers the default-on change, which clears the
- * durable doctor/advisor `auto_chronicle_default_on` notice. Best-effort: the value already persisted.
- */
-async function acknowledgeAutoChronicle(engine: BrainEngine, value: string): Promise<void> {
-  const { CHRONICLE_ACK_KEY, autoChronicleSetting } = await import('../core/chronicle/config.ts');
-  try { await engine.setConfig(CHRONICLE_ACK_KEY, new Date().toISOString()); } catch { /* the notice stays; harmless */ }
-  if (autoChronicleSetting(value) === 'on') {
-    console.log('Automatic event extraction is on: each eligible new or changed meeting, conversation or calendar page gets one paid chat call, bounded by chronicle.job_budget_usd per page and chronicle.auto_daily_limit per day.');
-    console.log('To turn it off: gbrain config set auto_chronicle false');
-  } else {
-    console.log('Automatic event extraction is off. To extract history on request (paid; ask the user first): gbrain chronicle-backfill --dry-run');
-  }
 }
 
 /** #5232: the CLI write wait is file-plane so the engine-free CLI reads it before choosing a transport. */
@@ -879,8 +840,19 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
   const key = positionals[1];
   const value = positionals[2];
 
-  if (action === 'get' && (key === EMBEDDING_DISABLED_KEY || key === 'schema_pack')) {
-    const effective = key === 'schema_pack' ? await effectiveSchemaPack(engine) : await effectiveEmbeddingDisabled(engine);
+  if (action === 'get' && isRuntimeSettingKey(key)) {
+    const result = await readRuntimeSetting(engine, key, await hostBrainSelected());
+    if (result.value === null) {
+      console.error(`Config key not found: ${key}`);
+      process.exit(1);
+    }
+    console.log(result.value);
+    console.error(`[config] source: ${result.note}`);
+    return;
+  }
+
+  if (action === 'get' && key === 'schema_pack') {
+    const effective = await effectiveSchemaPack(engine);
     if (!effective) {
       console.error(`Config key not found: ${key}`);
       process.exit(1);

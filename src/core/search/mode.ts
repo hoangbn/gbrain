@@ -108,7 +108,7 @@ export interface ModeBundle {
    * LLM multi-query expansion (Haiku call per search).
    * Per CLAUDE.md TODOS the corpus eval shows ~97.6% lift relative to no
    * expansion — barely measurable. Off for conservative/balanced;
-   * on for tokenmax to preserve power-user retrieval ceiling.
+   * off for tokenmax; individual queries can explicitly opt in.
    */
   expansion: boolean;
   /**
@@ -564,7 +564,7 @@ export const MODE_BUNDLES: Readonly<Record<SearchMode, Readonly<ModeBundle>>> = 
     intentWeighting: true,
     keywordOrFallback: true,
     tokenBudget: undefined,
-    expansion: true,
+    expansion: false,
     expansion_variant_budget: null,
     searchLimit: 50,
     // tokenmax is the high-cost-tolerant tier that already pays for LLM

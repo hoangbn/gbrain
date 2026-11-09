@@ -197,7 +197,9 @@ function inspectHolderMetadata(dataDir: string | undefined): { holder: LockHolde
   const metadata = readMetadata(lockDir);
   if (!metadata) return { holder: { held: true }, metadata };
   const pid = typeof metadata.pid === 'number' ? metadata.pid : undefined;
-  if (pid !== undefined && !isProcessAlive(pid)) return { holder: { held: false, pid }, metadata };
+  // A container cannot use its local PID table to disprove another namespace's owner.
+  const localPid = (!metadata.pid_ns || metadata.pid_ns === readPidNs()) && (!metadata.boot_id || metadata.boot_id === readBootId());
+  if (localPid && pid !== undefined && !isProcessAlive(pid)) return { holder: { held: false, pid }, metadata };
   return { holder: { held: true, pid, serve: isServeCommand(metadata),
     subcommand: typeof metadata.subcommand === 'string' ? metadata.subcommand : undefined }, metadata };
 }
