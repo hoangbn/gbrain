@@ -556,7 +556,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "expected_revision": {
         "type": "string",
-        "description": "Revision read; omit to create."
+        "description": "Revision read; required unless force."
       },
       "force": {
         "type": "boolean",
@@ -1699,7 +1699,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "autocut": {
         "type": "boolean",
-        "description": "Default on (never empty); false: full top-K for breadth.",
+        "description": "Off by default in every mode. true (or config search.autocut true) trims at the steepest score drop; can drop relevant hits on multi-part questions.",
         "fullSurfaceOnly": true
       },
       "relational": {
@@ -2791,7 +2791,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Admin read: who created and who last changed a page, or one of its facts, takes or timeline entries. Each attribution names the request id, operation, principal (kind, id, current name), time and origin (request, maintenance or unrecorded), plus the row's trust_tier and write_origin (for derived rows, the inputs that set the tier). Remote callers stay inside their source grant and see only world facts.",
+    "description": "Admin read: who created and who last changed a page, or one of its facts, takes or timeline entries. Each attribution names the request id, operation, principal (kind, id, current name), time and origin (request, maintenance or unrecorded), plus the row's trust_tier and write_origin (for derived rows, the inputs that set the tier). Remote callers stay inside their source grant and see only world facts, except credentials bound to the brain owner.",
     "params": {
       "slug": {
         "type": "string",
@@ -3689,12 +3689,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "outputRedaction": "retrieval",
     "scope": "read",
-    "description": "Exact identity lookup: entity pages whose email, title or declared alias equals an email address or name, ignoring case, accents and quotes. Never fuzzy: empty matches means no exact match; ambiguous means several.",
+    "description": "Exact identity lookup: entity pages whose email, phone, title or declared alias equals an email address, phone number or name, ignoring case, accents and quotes; phones compare in one canonical form (+, country code, digits). Never fuzzy: empty matches means no exact match; ambiguous means several.",
     "params": {
       "query": {
         "type": "string",
         "required": true,
-        "description": "Email address or name, e.g. 'alice@acme-example.com'."
+        "description": "Email address, phone number or name, e.g. 'alice@acme-example.com' or '+1 555 555 0123'."
       },
       "types": {
         "type": "array",
@@ -4102,6 +4102,28 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     }
   },
   {
+    "name": "reveal_secret",
+    "idempotent": true,
+    "outputRedaction": {
+      "exempt": "returns the original value of a secret-store entry by design; gated by an explicit grant and page read access, and audited"
+    },
+    "description": "Return the original value behind a <REDACTED:rule:ss_...> marker. Needs a token whose operation list names reveal_secret and read access to a page holding the marker; every call is audited.",
+    "params": {
+      "id": {
+        "type": "string",
+        "required": true,
+        "description": "Entry id from the marker (ss_ followed by 12 hex)."
+      }
+    },
+    "scope": "read",
+    "mutating": false,
+    "area": "secrets",
+    "cliHints": {
+      "name": "reveal-secret",
+      "hidden": true
+    }
+  },
+  {
     "name": "submit_job",
     "idempotent": false,
     "outputRedaction": {
@@ -4468,7 +4490,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "writeInference": "non_content",
     "outputRedaction": {
-      "exempt": "watch bookkeeping: job ids, states and times, never retrieved brain text"
+      "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
     },
     "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift when job id finishes (completed, failed, dead or cancelled), so you can stop polling. Call it right after submitting a long job, then end your turn or keep working. The wake names the job and says to call get_job for the result; it carries no page text. Agent-scoped tokens watch only jobs they own. If no wake arrives, call wait_job.",
     "params": {
@@ -4499,15 +4521,110 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "area": "jobs"
   },
   {
+    "name": "watch_write_request",
+    "mutating": true,
+    "idempotent": true,
+    "writeInference": "non_content",
+    "outputRedaction": {
+      "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
+    },
+    "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift when your write request settles (committed, failed, conflict or cancelled), so you can stop polling get_write_request after write_pending. The wake names the request and says to call get_write_request; it carries no slug or page text. You can watch only your own receipts. If no wake arrives, call get_write_request.",
+    "params": {
+      "request_id": {
+        "type": "string",
+        "required": true,
+        "description": "The request_id you sent with the write, or the one its receipt shows."
+      },
+      "session_key": {
+        "type": "string",
+        "description": "This conversation's session_key, from an earlier result (a secret token, or a handle such as claude-code#2). Keep it to this conversation; don't share or log it."
+      },
+      "harness": {
+        "type": "string",
+        "description": "The program you're running in: codex, claude-code, cursor (local CLI or IDE), cursor-cloud (Cursor cloud agent), grok-bot, copilot-cli, opencode, antigravity, openclaw (even when it runs your turns in Codex), hermes, chatgpt, or your program's name if it isn't listed"
+      },
+      "conversation_id": {
+        "type": "string",
+        "description": "Your own ID for this conversation, if your program gives you one. Cursor and Grok Bot: the output of `printenv CURSOR_CONVERSATION_ID`. Codex and Antigravity send it automatically; others leave it empty"
+      }
+    },
+    "scope": "write",
+    "agentCallable": true,
+    "publishGateKey": "mcp.publish_wakeshift",
+    "cliHints": {
+      "hidden": true
+    },
+    "area": "jobs"
+  },
+  {
+    "name": "watch_cron",
+    "mutating": true,
+    "idempotent": true,
+    "writeInference": "non_content",
+    "outputRedaction": {
+      "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
+    },
+    "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift the next time the named cron reports its run (ok or failed) with gbrain wakeshift emit. One wake per watch; call it again for the run after. The wake names the cron and the status; read the output where the cron writes it. Only crons the brain owner registered with gbrain wakeshift cron add can be watched.",
+    "params": {
+      "name": {
+        "type": "string",
+        "required": true,
+        "description": "The cron name the owner registered (letters, digits, dot, underscore and dash)."
+      },
+      "session_key": {
+        "type": "string",
+        "description": "This conversation's session_key, from an earlier result (a secret token, or a handle such as claude-code#2). Keep it to this conversation; don't share or log it."
+      },
+      "harness": {
+        "type": "string",
+        "description": "The program you're running in: codex, claude-code, cursor (local CLI or IDE), cursor-cloud (Cursor cloud agent), grok-bot, copilot-cli, opencode, antigravity, openclaw (even when it runs your turns in Codex), hermes, chatgpt, or your program's name if it isn't listed"
+      },
+      "conversation_id": {
+        "type": "string",
+        "description": "Your own ID for this conversation, if your program gives you one. Cursor and Grok Bot: the output of `printenv CURSOR_CONVERSATION_ID`. Codex and Antigravity send it automatically; others leave it empty"
+      }
+    },
+    "scope": "admin",
+    "publishGateKey": "mcp.publish_wakeshift",
+    "cliHints": {
+      "hidden": true
+    },
+    "area": "jobs"
+  },
+  {
+    "name": "accept_wakeshift_terms",
+    "mutating": true,
+    "idempotent": true,
+    "writeInference": "non_content",
+    "outputRedaction": {
+      "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
+    },
+    "description": "Record that the user agreed to the agreement step a watch tool returned (agreement_required): this brain operator's terms and privacy policy and Wakeshift's Connector Terms and Privacy Policy. Call it only after showing the user that step and getting their agreement, then call the watch tool again.",
+    "params": {
+      "terms_version": {
+        "type": "string",
+        "required": true,
+        "description": "The terms_version from the agreement step."
+      }
+    },
+    "scope": "write",
+    "agentCallable": true,
+    "publishGateKey": "mcp.publish_wakeshift",
+    "cliHints": {
+      "hidden": true
+    },
+    "area": "jobs"
+  },
+  {
     "name": "list_watches",
     "mutating": false,
     "idempotent": true,
     "outputRedaction": {
-      "exempt": "watch bookkeeping: job ids, states and times, never retrieved brain text"
+      "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
     },
-    "description": "List the jobs this connection is watching through Wakeshift (open watches, plus ones that ended in the last day) with their state: open, delivered, dead or ended.",
+    "description": "List what this connection is watching through Wakeshift (jobs, write requests and crons: open watches, plus ones that ended in the last day) with their state: open, delivered, dead or ended.",
     "params": {},
-    "scope": "admin",
+    "scope": "write",
     "agentCallable": true,
     "publishGateKey": "mcp.publish_wakeshift",
     "cliHints": {
@@ -4521,17 +4638,28 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "writeInference": "non_content",
     "outputRedaction": {
-      "exempt": "watch bookkeeping: job ids, states and times, never retrieved brain text"
+      "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
     },
-    "description": "Stop watching a job: ends this connection's open Wakeshift watches on it, so no wake comes for it. Returns how many ended (0 when none was open).",
+    "description": "Stop watching: ends this connection's open Wakeshift watches on one job, write request or cron (or one watch by its id), so no wake comes for it. Returns how many ended (0 when none was open).",
     "params": {
       "job": {
         "type": "number",
-        "required": true,
         "description": "Job ID you passed to watch_job."
+      },
+      "request_id": {
+        "type": "string",
+        "description": "Request id you passed to watch_write_request."
+      },
+      "cron": {
+        "type": "string",
+        "description": "Cron name you passed to watch_cron."
+      },
+      "watch": {
+        "type": "number",
+        "description": "A watch id from list_watches."
       }
     },
-    "scope": "admin",
+    "scope": "write",
     "agentCallable": true,
     "publishGateKey": "mcp.publish_wakeshift",
     "cliHints": {
@@ -5398,7 +5526,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "request_tools",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns full schemas, every optional param included; {surface} widens it (per client or stdio session).",
+    "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
     "area": "discovery",
     "agentCallable": true,
     "params": {

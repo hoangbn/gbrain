@@ -1,7 +1,7 @@
 /**
  * GBRA-218 (PR A2): `gbrain access rule|apply|resume`, the operator surface for folder rules.
  *
- *   gbrain access rule add --prefix <folder/> | --slug <page> --readers a,group:b [--raw-only] [--id <rule>] [--source <id>] [--yes] [--expect <rev>] [--operation <id>]
+ *   gbrain access rule add --prefix <folder/> | --slug <page> --readers a,group:b [--raw-only] [--allow-without-owner] [--id <rule>] [--source <id>] [--yes] [--expect <rev>] [--operation <id>]
  *   gbrain access rule rm <rule> [--source <id>] [--yes] [--expect <rev>] [--operation <id>]
  *   gbrain access rule list|status|history [--source <id>] [--operation <id>] [--limit <n>]
  *   gbrain access rule revert --to <revision> [--source <id>] [--yes]
@@ -26,9 +26,10 @@ import { classifyRulebook, coversDerived, folderRulesAllow, normalizeRule, ruleC
 import { folderHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../core/facts-fence.ts';
 import { heldRowsInVersions } from '../core/facts/fence-fact-append.ts';
 import { identityFor } from '../core/access/principals.ts';
+import { ruleReadByNobodyLines } from './access-read-by-nobody.ts';
 import { openTwins, openTwinsLines, OPEN_TWINS_PAGES, type OpenTwins } from '../core/access/open-twins.ts';
 import { boundCredentials, listGroups, listMembers } from '../core/access/members.ts';
-import { ownerReadsRestrictedOn, ownerView } from '../core/access/owner.ts';
+import { ownerReadsRestrictedOn, ownerView, readersOmitOwnerError, readersOwner } from '../core/access/owner.ts';
 import {
   appliedRules, applyApproved, getRevision, listRevisions, newOperationId, policyStatus, previewApply, proposeRevision, readAccessStore, resumePolicy,
   ensurePolicyState, type AccessStore, type ProposalResult, type RestampProgress,
@@ -191,10 +192,11 @@ async function previewRules(engine: BrainEngine, sourceId: string, store: Access
   }
   const edits = [...pages.values()], segmented = Math.max(0, ...edits.map(p => p.segmented_versions_not_edited ?? 0));
   const twins: OpenTwins = { count: 0, twins: [], commands: [] };
+  const ruleOwner = (await readersOwner(engine)).owner;
   for (const rule of cls.changes.filter(c => c.narrowing).map(c => cls.target.find(r => r.id === c.rule)).filter(r => r !== undefined)) {
     const covered = await engine.executeRaw<{ source_id: string; slug: string }>(`SELECT source_id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${ruleCoversSql('slug', '$2::text')} ORDER BY slug LIMIT ${OPEN_TWINS_PAGES}`, [sourceId, rule.prefix]);
     const found = await openTwins(engine, covered, rule.readable_by,
-      source => `gbrain access rule add ${rule.prefix.endsWith('/') ? '--prefix' : '--slug'} ${rule.prefix} --readers ${rule.readable_by.map(reader).join(',')} --source ${source}`);
+      source => `gbrain access rule add ${rule.prefix.endsWith('/') ? '--prefix' : '--slug'} ${rule.prefix} --readers ${rule.readable_by.map(reader).join(',')}${ruleOwner && !rule.readable_by.includes(`member:${ruleOwner}`) ? ' --allow-without-owner' : ''} --source ${source}`);
     Object.assign(twins, { count: twins.count + found.count, twins: [...twins.twins, ...found.twins], commands: [...twins.commands, ...found.commands] });
   }
   const owner = await ownerReadsRestrictedOn(engine) ? (await ownerView(engine)).owner : null;
@@ -336,6 +338,29 @@ export async function currentFolderRules(engine: BrainEngine, sourceId: string):
   return baseRules(engine, sourceId, store, root);
 }
 
+/**
+ * GBRA-582 item 9: writes a rulebook a caller already previewed and the operator approved as a whole (the member
+ * handover), approving the widening half in the same step. The caller refuses first when the source had a change held
+ * before, so the only held change approved here is its own.
+ */
+export async function writeApprovedRules(engine: BrainEngine, sourceId: string, desired: FolderRule[], message: string): Promise<{ result: EditResult; commits: string[] }> {
+  const result = await writeRules(engine, sourceId, desired, { message, json: true });
+  const commits = result.git?.commit ? [result.git.commit] : [];
+  if (!result.held.length) return { result, commits };
+  const plan = await previewApply(engine, sourceId);
+  if (!plan.plan_hash) return { result, commits };
+  const r = await applyApproved(engine, sourceId, { expect: plan.plan_hash });
+  if ((await readAccessStore(engine, sourceId)) === 'git') {
+    const root = await sourcePolicyRoot(engine, sourceId);
+    if (root && isGitWorkTree(root)) {
+      const git = await writeApprovedFile(root, (await getRevision(engine, sourceId, r.revision ?? undefined))?.rules ?? [], message + ' (approved)');
+      if (git.commit) commits.push(git.commit);
+      await syncGitPolicy(engine, sourceId, root);
+    }
+  }
+  return { result: { ...result, applied: true, held: r.held }, commits };
+}
+
 async function ruleCmd(engine: BrainEngine, sub: string | undefined, args: string[], json: boolean): Promise<void> {
   const sourceId = flag(args, '--source') ?? 'default';
   const yes = args.includes('--yes');
@@ -363,6 +388,10 @@ async function ruleCmd(engine: BrainEngine, sub: string | undefined, args: strin
         if (taken) throw opError('access_rule_invalid', `Rule id "${taken.id}" already names ${taken.prefix}, and ${r.rule.prefix} derives the same id.`, `Nothing was written. Name the new rule yourself: gbrain access rule add --id <rule> ${r.rule.prefix.endsWith('/') ? '--prefix' : '--slug'} ${r.rule.prefix} --readers <list>.`);
         const clash = base.find(b => b.prefix === r.rule.prefix && b.id !== r.rule.id);
         if (clash) throw opError('access_rule_invalid', `Rule "${clash.id}" already covers ${r.rule.prefix}.`, `Nothing was written. Change that rule's readers instead: gbrain access rule add --id ${clash.id} ${r.rule.prefix.endsWith('/') ? '--prefix' : '--slug'} ${r.rule.prefix} --readers <list>.`);
+        const { owner, live } = await readersOwner(engine);
+        if (owner && !r.rule.readable_by.includes(`member:${owner}`) && !args.includes('--allow-without-owner')) {
+          throw readersOmitOwnerError(owner, live, r.rule.readable_by, r.rule.prefix.endsWith('/') ? `the pages under ${r.rule.prefix}` : `the page ${r.rule.prefix}`);
+        }
         desired = sortRules([...base.filter(b => b.id !== r.rule.id), r.rule]);
         message = `access: rule ${r.rule.id} on ${r.rule.prefix} readable by ${r.rule.readable_by.map(reader).join(', ')}${coversDerived(r.rule) ? '' : ' (raw only)'}`;
       } else if (sub === 'rm') {
@@ -381,14 +410,21 @@ async function ruleCmd(engine: BrainEngine, sub: string | undefined, args: strin
       } else {
         const file = flag(args, '--file');
         if (!file) throw usageError('rule import needs --file <access.yml>.', 'gbrain access rule import --file access.yml --source <id>');
-        const parsed = parsePolicyYaml(readFileSync(file, 'utf8'));
+        let text: string;
+        try { text = readFileSync(file, 'utf8'); } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+          throw usageError(`rule import: ${file} does not exist.`, 'Nothing was written. Pass --file the path of an existing access.yml (gbrain access rule export writes one).');
+        }
+        const parsed = parsePolicyYaml(text);
         if (!parsed.ok) throw opError('access_policy_invalid', `${file} does not validate: ${parsed.problems.map(p => `${p.line ? `line ${p.line}: ` : ''}${p.message}`).join('; ')}.`, 'Nothing was written. Fix the file and run the import again.');
         desired = parsed.rules;
         message = `access: import folder rules`;
       }
       const preview = await previewRules(engine, sourceId, store, persisted, desired);
       if (!yes) {
-        return print(json, { ...preview, applied: false }, () => previewLines(preview, `gbrain access rule ${[sub, ...args.filter(a => a !== '--json')].join(' ')} --yes`));
+        const stranded = json ? [] : await ruleReadByNobodyLines(engine, sourceId, desired, Object.keys(preview.matched_pages));
+        const kept = args.filter((a, i) => a !== '--json' && a !== '--expect' && args[i - 1] !== '--expect');
+        return print(json, { ...preview, applied: false }, () => previewLines(preview, `gbrain access rule ${[sub, ...kept].join(' ')} --yes --expect ${preview.expect}`).toSpliced(-2, 0, ...stranded));
       }
       const r = await writeRules(engine, sourceId, desired, { expect, operation, message, json });
       if (r.state === 'invalid') setCliExitVerdict(1);

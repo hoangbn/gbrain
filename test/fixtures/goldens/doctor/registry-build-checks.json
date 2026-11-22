@@ -371,6 +371,26 @@
       },
       {
         "category": "brain",
+        "name": "git_index_lag"
+      },
+      {
+        "category": "brain",
+        "name": "db_ahead_of_git"
+      },
+      {
+        "category": "brain",
+        "name": "strict_facts_outside_git"
+      },
+      {
+        "category": "ops",
+        "name": "owner_host_stale"
+      },
+      {
+        "category": "brain",
+        "name": "uncommitted_sync_deletions"
+      },
+      {
+        "category": "brain",
         "name": "access_readers_malformed"
       },
       {
@@ -443,6 +463,10 @@
       },
       {
         "category": "brain",
+        "name": "access_pages_read_by_nobody"
+      },
+      {
+        "category": "brain",
         "name": "attest_read_shared_scope"
       },
       {
@@ -460,6 +484,14 @@
       {
         "category": "ops",
         "name": "function_search_path"
+      },
+      {
+        "category": "ops",
+        "name": "guard_ledger_checks"
+      },
+      {
+        "category": "ops",
+        "name": "owner_only_marks_triggers"
       },
       {
         "category": "ops",
@@ -707,6 +739,10 @@
       },
       {
         "category": "brain",
+        "name": "purged_page_facts"
+      },
+      {
+        "category": "brain",
         "name": "conversation_label_facts"
       },
       {
@@ -864,6 +900,10 @@
       {
         "category": "ops",
         "name": "unattended_maintenance"
+      },
+      {
+        "category": "brain",
+        "name": "transcript_archive_freshness"
       },
       {
         "category": "ops",
@@ -1034,6 +1074,10 @@
         "name": "wakeshift"
       },
       {
+        "category": "ops",
+        "name": "wakeshift_openclaw"
+      },
+      {
         "category": "brain",
         "name": "fact_take_vectors"
       },
@@ -1147,15 +1191,15 @@
       },
       {
         "category": "brain",
+        "name": "purge_mirror"
+      },
+      {
+        "category": "brain",
         "name": "derivation_purge_sweeps"
       },
       {
         "category": "brain",
         "name": "missing_recorded_files"
-      },
-      {
-        "category": "brain",
-        "name": "uncommitted_sync_deletions"
       },
       {
         "category": "brain",
@@ -1183,15 +1227,7 @@
       },
       {
         "category": "brain",
-        "name": "db_ahead_of_git"
-      },
-      {
-        "category": "brain",
-        "name": "git_index_lag"
-      },
-      {
-        "category": "brain",
-        "name": "strict_facts_outside_git"
+        "name": "entity_duplicates"
       },
       {
         "category": "brain",
@@ -1200,10 +1236,6 @@
       {
         "category": "brain",
         "name": "outside_content_fences"
-      },
-      {
-        "category": "ops",
-        "name": "owner_host_stale"
       },
       {
         "category": "brain",
@@ -1216,6 +1248,18 @@
       {
         "category": "brain",
         "name": "storage_manifest"
+      },
+      {
+        "category": "brain",
+        "name": "facts_undated_lines"
+      },
+      {
+        "category": "brain",
+        "name": "secret_store"
+      },
+      {
+        "category": "ops",
+        "name": "owner_identity"
       },
       {
         "category": "brain",

@@ -51,6 +51,8 @@ import { clientRequestUuid } from '../persistence/preconditions.ts';
 import { digest } from '../persistence/digest.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
 import { unchangedPutPage } from '../persistence/put-page-screen.ts';
+import { ownerMemberId } from '../access/owner.ts';
+import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
 import type { FileDiagnostics, ParsedSession, TranscriptAdapter, TranscriptFormat } from './types.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
@@ -62,6 +64,7 @@ import {
   renderPartContent,
   renderSessionParts,
   transcriptPartId,
+  TRANSCRIPT_TITLE_MAX_CHARS,
   type RedactedSession,
   type RenderedPart,
   type RenderSessionResult,
@@ -250,6 +253,7 @@ export async function runTranscriptsIngest(
   // Read with the first session that renders. A dry run reads nothing from the brain: it plans every session as a
   // new one-page session at the default ceiling.
   let pageCeiling: number | undefined;
+  let ownerMember: string | null | undefined;
 
   const total = opts.paths.length;
   let done = 0;
@@ -346,9 +350,11 @@ export async function runTranscriptsIngest(
           outcome.imperatives = redacted.imperativesFlagged;
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
-            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null }
+            ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
             : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling);
-          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes });
+          if (ownerMember === undefined) ownerMember = opts.dryRun ? null : await ownerMemberId(engine);
+          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap,
+            ...(stored.unmarked ? {} : { owner: { member: ownerMember } }) });
           if (stored.existingSlug) adoptExistingBaseSlug(rendered, stored.existingSlug);
           outcome.baseSlug = rendered.baseSlug;
           outcome.parts = rendered.parts.length;
@@ -550,7 +556,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
  * still publishing waits on that write (transcriptPartRequest) instead of
  * admitting a second one.
  */
-async function submitTranscriptPart(
+export async function submitTranscriptPart(
   ctx: OperationContext,
   engine: BrainEngine,
   sourceId: string,
@@ -612,7 +618,7 @@ async function transcriptPartRequest(ctx: OperationContext, sourceId: string, sl
  * That refusal (owner_unavailable) pauses background work only, so it is this session's error, never the run's:
  * foreground parts of every other session are still admitted.
  */
-async function deleteStaleTranscriptPart(ctx: OperationContext, engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
+export async function deleteStaleTranscriptPart(ctx: OperationContext, engine: BrainEngine, sourceId: string, slug: string): Promise<void> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot) return;
   const receipt = await submitPageMutation({ ...ctx, admissionOrigin: 'background' }, { operation: 'delete_page', params: { slug, source_id: sourceId, expected_revision: snapshot.revision, request_id: randomUUID() } })
@@ -646,7 +652,7 @@ async function preserveForeignFrontmatter(engine: BrainEngine, sourceId: string,
   part.content = renderPartContent({ ...part.frontmatter, ...Object.fromEntries(foreign) }, part.body);
 }
 
-const RE_DERIVED_KEYS = new Set([...RECONCILE_SAFETY_KEYS, ATOMS_SCAN_HASH_KEY]);
+const RE_DERIVED_KEYS = new Set([...RECONCILE_SAFETY_KEYS, ATOMS_SCAN_HASH_KEY, SPEAKER_OWNER_KEY]);
 
 function adoptExistingBaseSlug(rendered: RenderSessionResult, existingSlug: string): void {
   if (existingSlug === rendered.baseSlug) return;
@@ -661,7 +667,7 @@ function adoptExistingBaseSlug(rendered: RenderSessionResult, existingSlug: stri
  * line would land with embedding skipped), times PAGE_CEILING_FILL for the
  * frontmatter. Read once per run.
  */
-async function transcriptPageCeiling(engine: BrainEngine): Promise<number> {
+export async function transcriptPageCeiling(engine: BrainEngine): Promise<number> {
   const [policy, block] = await Promise.all([readPageBodyPolicy(engine), effectiveBytesBlock(engine)]);
   return Math.floor(Math.min(policy.maxBytes, block) * PAGE_CEILING_FILL);
 }
@@ -703,10 +709,11 @@ const IMPORTER_INGESTED_VIA = 'cli:transcripts-ingest';
  * (or the ceiling, when that is lower) and the current ceiling.
  */
 async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number):
-  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null }> {
+  Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
   const [first, second] = [transcriptPartId(meta, 1), transcriptPartId(meta, 2)];
-  const rows = await engine.executeRaw<{ slug: string; fid: string; ti: unknown; trusted: boolean }>(
-    `SELECT p.slug, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
+  const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
+    `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
+            (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS marked,
             CASE WHEN p.revision_write_request_id IS NULL THEN p.ingested_via IS NULL OR p.ingested_via = $4
                  WHEN r.id IS NOT NULL THEN r.principal_kind = 'local_cli' AND r.intent->>'ingested_via' IS NOT DISTINCT FROM $4
                  ELSE p.revision_principal_kind IS NOT DISTINCT FROM 'local_cli' AND p.ingested_via IS NOT DISTINCT FROM $4 END AS trusted
@@ -724,11 +731,13 @@ async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, met
     || (partOne !== undefined && partOne.trusted !== true && row.slug === `${partOne.slug}-p2`)));
   const one = importMeta(partOne);
   const split = partTwo !== undefined || (one !== null && !(Number(one.of) <= 1));
-  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null };
+  const titleOverCap = [...(partOne?.title ?? '')].length > TRANSCRIPT_TITLE_MAX_CHARS;
+  const unmarked = partOne !== undefined && partOne.marked !== true;
+  if (!split) return { layout: 'single', partTargetBytes: pageCeiling, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
   const floor = Math.min(PART_TARGET_BYTES, pageCeiling);
   const pinned = [one?.part_bytes, importMeta(partTwo)?.part_bytes]
     .find(v => Number.isSafeInteger(v) && (v as number) >= floor && (v as number) <= pageCeiling) as number | undefined;
-  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null };
+  return { layout: 'split', partTargetBytes: pinned ?? floor, existingSlug: partOne?.slug ?? null, titleOverCap, unmarked };
 }
 
 /** Fold one file's adapter diagnostics into its outcome and the run result (drift, skipped lines, truncation). */

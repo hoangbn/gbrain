@@ -221,7 +221,7 @@
             "details": {
               "audience": "personal",
               "audience_reasons": [
-                "no shared declaration; 0 non-automation client(s) active in 30d"
+                "no shared declaration; 0 non-automation client(s) active in 30d, 0 people (0 member(s), 0 unbound client(s))"
               ],
               "backstop_visibility": "private",
               "capture_lanes": {
@@ -529,7 +529,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 198727
+                "used_bytes": 199663
               },
               "inspected": 2,
               "outstanding": [],
@@ -539,7 +539,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 198727 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 199663 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "status": "ok"
           },
@@ -1077,6 +1077,144 @@
           },
           {
             "category": "brain",
+            "details": {
+              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-model",
+              "sources": [],
+              "warn_seconds": 900
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No source is strict (git-canonical), so no index trails a commit.",
+            "name": "git_index_lag",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-git-gap-census",
+              "errors": [],
+              "informational": true,
+              "newest": 800,
+              "partial_sources": [],
+              "sources": [
+                {
+                  "complete": true,
+                  "declared": {
+                    "alias_private": 0,
+                    "database_only": 0,
+                    "database_only_source": 0,
+                    "db_only_prefix": 0,
+                    "derive_folder": 0,
+                    "git_ignored": 0,
+                    "lineage_private": 0,
+                    "mirror_source": 0,
+                    "private": 0
+                  },
+                  "live_pages": 19,
+                  "newest": 800,
+                  "newest_since": "<ts>",
+                  "pages": 19,
+                  "source_id": "notes",
+                  "states": {
+                    "database_ahead": 4,
+                    "declared_database_only": 0,
+                    "equal": 11,
+                    "git_ahead": 0,
+                    "undeclared_database_only": 0,
+                    "unparseable": 4,
+                    "unsafe_path": 0,
+                    "worktree_only": 0
+                  },
+                  "worktree": {
+                    "absent": 0,
+                    "clean": 18,
+                    "deleted": 0,
+                    "modified": 1,
+                    "untracked": 0
+                  }
+                }
+              ],
+              "sources_without_git_checkout": 2,
+              "timeout_ms": "<volatile>"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
+            "name": "db_ahead_of_git",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "docs": "docs/guides/repair.md#facts-home",
+              "sources": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No source is strict (git-canonical), so no fact is required to have a Git home.",
+            "name": "strict_facts_outside_git",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "count": 0,
+              "docs": "docs/guides/troubleshooting.md#owner-host-stale",
+              "stale": [],
+              "stale_after_ms": "<volatile>"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No managed write is waiting on an owner host.",
+            "name": "owner_host_stale",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "by_source": [
+                {
+                  "checked": 0,
+                  "other_writer": 0,
+                  "source_id": "default",
+                  "status": "known",
+                  "sync_deleted": 0,
+                  "tombstones": 0,
+                  "truncated": false,
+                  "unknown": 0
+                },
+                {
+                  "checked": 0,
+                  "other_writer": 0,
+                  "source_id": "notes",
+                  "status": "known",
+                  "sync_deleted": 0,
+                  "tombstones": 0,
+                  "truncated": false,
+                  "unknown": 0
+                },
+                {
+                  "checked": 0,
+                  "other_writer": 0,
+                  "source_id": "plain",
+                  "status": "known",
+                  "sync_deleted": 0,
+                  "tombstones": 0,
+                  "truncated": false,
+                  "unknown": 0
+                }
+              ],
+              "count": 0,
+              "docs": "docs/guides/repair.md#uncommitted-deletions",
+              "exact": true,
+              "other_writer_count": 0,
+              "purged": "Pages already purged cannot be restored by this command; only a backup (pg_dump, or gbrain backup create taken before the purge) can bring them back.",
+              "samples": [],
+              "truncated": false
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No soft-deleted page was removed by a sync while Git never held its file (0 tombstone(s) checked).",
+            "name": "uncommitted_sync_deletions",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "elapsed_ms": "<volatile>",
             "message": "Not applicable: no page names readers and no member exists.",
             "name": "access_readers_malformed",
@@ -1240,6 +1378,15 @@
           {
             "category": "brain",
             "elapsed_ms": "<volatile>",
+            "message": "Not applicable: this brain has no members (gbrain access member add <id>).",
+            "name": "access_pages_read_by_nobody",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
             "message": "Not applicable: no attest credential reads named sources as the person (--attest-read person).",
             "name": "attest_read_shared_scope",
             "readiness_state": "not_applicable",
@@ -1272,6 +1419,23 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
+            "message": "Skipped (PGLite has no row-level security, so every guard reads its ledgers in full)",
+            "name": "guard_ledger_checks",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "closed": false
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Every owner-only delete trigger exists, so rows derived from a removed owner-only source stay owner-only",
+            "name": "owner_only_marks_triggers",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
             "message": "Skipped (PGLite is always UTF8)",
             "name": "database_encoding",
             "status": "ok"
@@ -1293,7 +1457,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 182 table(s) the applied migrations create exist.",
+            "message": "All 191 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "status": "ok"
           },
@@ -2204,6 +2368,20 @@
           {
             "category": "brain",
             "details": {
+              "ambiguous": 0,
+              "capped": false,
+              "docs": "docs/guides/repair.md#purged-page-facts",
+              "evidenced": 0,
+              "repair": "purged-page-facts"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No fact extracted from a page is left active after that page was purged.",
+            "name": "purged_page_facts",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "capped": false,
               "docs": "docs/guides/repair.md#conversation-labels",
               "evidenced": 0,
@@ -2688,6 +2866,69 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "behind": [],
+              "docs": "docs/guides/conversation-archive.md#doctor",
+              "enabled": true,
+              "enabled_by": "default",
+              "harnesses": [
+                {
+                  "harness": "claude-code",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "claude-code-files"
+                },
+                {
+                  "harness": "codex",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "codex-files"
+                },
+                {
+                  "harness": "openclaw",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "openclaw-files"
+                },
+                {
+                  "harness": "hermes",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "hermes-files"
+                },
+                {
+                  "harness": "grok",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "grok-files"
+                },
+                {
+                  "harness": "openclaw",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "openclaw-gateway"
+                }
+              ],
+              "held": [],
+              "reason": "on by default on a personal brain",
+              "source_id": "conversations",
+              "stale_days": 2
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Conversation archive is on; no readable sessions for claude-code, codex, openclaw, hermes, grok (gbrain transcripts archive status names each reader).",
+            "name": "transcript_archive_freshness",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "elapsed_ms": "<volatile>",
             "message": "No automatic embed-backfill is repeating the same failure.",
@@ -2936,21 +3177,20 @@
               "actor": "agent",
               "argv": [
                 "gbrain",
-                "export",
-                "--source",
-                "default",
-                "--dir",
-                "<BACKUP_DIR>/default",
+                "backup",
+                "create",
+                "--output",
+                "<BACKUP_FILE>",
                 "--brain",
                 "host"
               ],
-              "command": "gbrain export --source default --dir '<BACKUP_DIR>/default' --brain host",
+              "command": "gbrain backup create --output '<BACKUP_FILE>' --brain host",
               "consent": [],
-              "docs": "https://github.com/garrytan/gbrain/blob/master/docs/operations/backup-check.md",
+              "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/in-agent-setup.md#6-back-up-the-complete-local-database",
               "inputs": [
                 {
-                  "how": "Ask the user where backups should live (a directory outside the brain, ideally synced or on another disk).",
-                  "name": "BACKUP_DIR"
+                  "how": "Ask the user for an absolute path to a new archive file, in an existing private directory outside the brain (ideally another disk).",
+                  "name": "BACKUP_FILE"
                 }
               ],
               "next": "run",
@@ -2966,7 +3206,7 @@
                   "host"
                 ]
               },
-              "why": "Writes a Markdown copy of 'default' (pages and facts) to a directory outside the brain so it survives losing the database."
+              "why": "Writes a full snapshot of this PGLite brain (every source, page, fact, member, token and rule) to one archive outside the brain."
             },
             "message": "Not urgent yet: the brain holds 23 page(s)+fact(s) and is under 7 days old (backup coaching starts at 25 items or 7 days). 3 knowledge asset(s) lack verified recovery: default (not_a_git_repo), plain (not_a_git_repo), notes (no git remote). A source repo with a pushed git remote restores its Markdown files only, never DB-only pages, facts, config or credentials. Run `gbrain backup status` for each asset's fix command.",
             "name": "backup_coverage",
@@ -3991,6 +4231,18 @@
           {
             "category": "brain",
             "details": {
+              "missing": 0,
+              "path": "<home>/.gbrain/purge-events.jsonl",
+              "recent": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No purge in the last 30 days to check against the purge mirror at <home>/.gbrain/purge-events.jsonl.",
+            "name": "purge_mirror",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "sweeps": 0
             },
             "elapsed_ms": "<volatile>",
@@ -4010,54 +4262,6 @@
             "name": "missing_recorded_files",
             "readiness_state": "not_applicable",
             "severity": "info",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
-              "by_source": [
-                {
-                  "checked": 0,
-                  "other_writer": 0,
-                  "source_id": "default",
-                  "status": "known",
-                  "sync_deleted": 0,
-                  "tombstones": 0,
-                  "truncated": false,
-                  "unknown": 0
-                },
-                {
-                  "checked": 0,
-                  "other_writer": 0,
-                  "source_id": "notes",
-                  "status": "known",
-                  "sync_deleted": 0,
-                  "tombstones": 0,
-                  "truncated": false,
-                  "unknown": 0
-                },
-                {
-                  "checked": 0,
-                  "other_writer": 0,
-                  "source_id": "plain",
-                  "status": "known",
-                  "sync_deleted": 0,
-                  "tombstones": 0,
-                  "truncated": false,
-                  "unknown": 0
-                }
-              ],
-              "count": 0,
-              "docs": "docs/guides/repair.md#uncommitted-deletions",
-              "exact": true,
-              "other_writer_count": 0,
-              "purged": "Pages already purged cannot be restored by this command; only a backup (pg_dump, or gbrain backup create taken before the purge) can bring them back.",
-              "samples": [],
-              "truncated": false
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No soft-deleted page was removed by a sync while Git never held its file (0 tombstone(s) checked).",
-            "name": "uncommitted_sync_deletions",
             "status": "ok"
           },
           {
@@ -4243,75 +4447,27 @@
           {
             "category": "brain",
             "details": {
-              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-git-gap-census",
-              "errors": [],
-              "informational": true,
-              "partial_sources": [],
-              "sources": [
-                {
-                  "complete": true,
-                  "declared": {
-                    "alias_private": 0,
-                    "database_only": 0,
-                    "database_only_source": 0,
-                    "db_only_prefix": 0,
-                    "derive_folder": 0,
-                    "git_ignored": 0,
-                    "lineage_private": 0,
-                    "mirror_source": 0,
-                    "private": 0
-                  },
-                  "live_pages": 19,
-                  "pages": 19,
-                  "source_id": "notes",
-                  "states": {
-                    "database_ahead": 4,
-                    "declared_database_only": 0,
-                    "equal": 11,
-                    "git_ahead": 0,
-                    "undeclared_database_only": 0,
-                    "unparseable": 4,
-                    "unsafe_path": 0,
-                    "worktree_only": 0
-                  },
-                  "worktree": {
-                    "absent": 0,
-                    "clean": 18,
-                    "deleted": 0,
-                    "modified": 1,
-                    "untracked": 0
-                  }
-                }
-              ],
-              "sources_without_git_checkout": 2,
-              "timeout_ms": "<volatile>"
+              "counts": {
+                "by_class": {
+                  "clean": 0,
+                  "conflict": 0,
+                  "likely": 0,
+                  "thin": 0,
+                  "weak": 0
+                },
+                "by_kind": {
+                  "conflict": 0,
+                  "cross_source": 0,
+                  "in_source": 0,
+                  "thin": 0
+                },
+                "crowded_key_values": 0
+              },
+              "groups": []
             },
             "elapsed_ms": "<volatile>",
-            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
-            "name": "db_ahead_of_git",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
-              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-model",
-              "sources": [],
-              "warn_seconds": 900
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No source is strict (git-canonical), so no index trails a commit.",
-            "name": "git_index_lag",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
-              "docs": "docs/guides/repair.md#facts-home",
-              "sources": []
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No source is strict (git-canonical), so no fact is required to have a Git home.",
-            "name": "strict_facts_outside_git",
+            "message": "No likely duplicate person or company pages.",
+            "name": "entity_duplicates",
             "status": "ok"
           },
           {
@@ -4335,19 +4491,6 @@
             "elapsed_ms": "<volatile>",
             "message": "No fact, take or link is indexed from a fence on an imported email, calendar, GitHub or transcript page.",
             "name": "outside_content_fences",
-            "status": "ok"
-          },
-          {
-            "category": "ops",
-            "details": {
-              "count": 0,
-              "docs": "docs/guides/troubleshooting.md#owner-host-stale",
-              "stale": [],
-              "stale_after_ms": "<volatile>"
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No managed write is waiting on an owner host.",
-            "name": "owner_host_stale",
             "status": "ok"
           },
           {
@@ -4421,6 +4564,60 @@
             "name": "storage_manifest",
             "readiness_state": "not_applicable",
             "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
+            "message": "Every fact line on 0 facts page(s) carries a date.",
+            "name": "facts_undated_lines",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "backup": {
+                "backend": false,
+                "carried_by": "database_backup",
+                "last_failure": null,
+                "last_success": null
+              },
+              "by_rule": {},
+              "checkouts": [],
+              "docs": "docs/guides/secret-store.md#health-and-backups",
+              "entries": 0,
+              "keys": {
+                "current": null,
+                "escrow_exported": [],
+                "in_use": [],
+                "missing": [],
+                "origin": "none",
+                "present": []
+              },
+              "occurrences": 0,
+              "spooled": 0,
+              "unreferenced": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "The secret store holds no entries.",
+            "name": "secret_store",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "entity_basis": "reserved_page",
+              "identifier_kinds": [],
+              "identifier_shared": 0,
+              "identifiers": 0,
+              "owner_member_set": false,
+              "person_types_unavailable": false,
+              "several_pages": false,
+              "unbound_google_sources": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No owner identifier yet: set the owner member's email (gbrain access member set <id> --email <addr>) or connect a Google source. The owner page is memory/owner.",
+            "name": "owner_identity",
             "status": "ok"
           },
           {
@@ -5036,14 +5233,14 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.6.0+b2cec967 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.7.0+e142684a is current (no successor declared)",
             "name": "pack_upgrade_available",
             "status": "ok"
           },
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 24)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 25)",
             "name": "type_proliferation",
             "status": "ok"
           },
@@ -5589,7 +5786,7 @@
             "details": {
               "audience": "personal",
               "audience_reasons": [
-                "no shared declaration; 0 non-automation client(s) active in 30d"
+                "no shared declaration; 0 non-automation client(s) active in 30d, 0 people (0 member(s), 0 unbound client(s))"
               ],
               "backstop_visibility": "private",
               "capture_lanes": {
@@ -5897,7 +6094,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 198727
+                "used_bytes": 199663
               },
               "inspected": 2,
               "outstanding": [],
@@ -5907,7 +6104,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 198727 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 199663 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "status": "ok"
           },
@@ -6445,6 +6642,144 @@
           },
           {
             "category": "brain",
+            "details": {
+              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-model",
+              "sources": [],
+              "warn_seconds": 900
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No source is strict (git-canonical), so no index trails a commit.",
+            "name": "git_index_lag",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-git-gap-census",
+              "errors": [],
+              "informational": true,
+              "newest": 800,
+              "partial_sources": [],
+              "sources": [
+                {
+                  "complete": true,
+                  "declared": {
+                    "alias_private": 0,
+                    "database_only": 0,
+                    "database_only_source": 0,
+                    "db_only_prefix": 0,
+                    "derive_folder": 0,
+                    "git_ignored": 0,
+                    "lineage_private": 0,
+                    "mirror_source": 0,
+                    "private": 0
+                  },
+                  "live_pages": 19,
+                  "newest": 800,
+                  "newest_since": "<ts>",
+                  "pages": 19,
+                  "source_id": "notes",
+                  "states": {
+                    "database_ahead": 4,
+                    "declared_database_only": 0,
+                    "equal": 11,
+                    "git_ahead": 0,
+                    "undeclared_database_only": 0,
+                    "unparseable": 4,
+                    "unsafe_path": 0,
+                    "worktree_only": 0
+                  },
+                  "worktree": {
+                    "absent": 0,
+                    "clean": 18,
+                    "deleted": 0,
+                    "modified": 1,
+                    "untracked": 0
+                  }
+                }
+              ],
+              "sources_without_git_checkout": 2,
+              "timeout_ms": "<volatile>"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
+            "name": "db_ahead_of_git",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "docs": "docs/guides/repair.md#facts-home",
+              "sources": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No source is strict (git-canonical), so no fact is required to have a Git home.",
+            "name": "strict_facts_outside_git",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "count": 0,
+              "docs": "docs/guides/troubleshooting.md#owner-host-stale",
+              "stale": [],
+              "stale_after_ms": "<volatile>"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No managed write is waiting on an owner host.",
+            "name": "owner_host_stale",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "by_source": [
+                {
+                  "checked": 0,
+                  "other_writer": 0,
+                  "source_id": "default",
+                  "status": "known",
+                  "sync_deleted": 0,
+                  "tombstones": 0,
+                  "truncated": false,
+                  "unknown": 0
+                },
+                {
+                  "checked": 0,
+                  "other_writer": 0,
+                  "source_id": "notes",
+                  "status": "known",
+                  "sync_deleted": 0,
+                  "tombstones": 0,
+                  "truncated": false,
+                  "unknown": 0
+                },
+                {
+                  "checked": 0,
+                  "other_writer": 0,
+                  "source_id": "plain",
+                  "status": "known",
+                  "sync_deleted": 0,
+                  "tombstones": 0,
+                  "truncated": false,
+                  "unknown": 0
+                }
+              ],
+              "count": 0,
+              "docs": "docs/guides/repair.md#uncommitted-deletions",
+              "exact": true,
+              "other_writer_count": 0,
+              "purged": "Pages already purged cannot be restored by this command; only a backup (pg_dump, or gbrain backup create taken before the purge) can bring them back.",
+              "samples": [],
+              "truncated": false
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No soft-deleted page was removed by a sync while Git never held its file (0 tombstone(s) checked).",
+            "name": "uncommitted_sync_deletions",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
             "elapsed_ms": "<volatile>",
             "message": "Not applicable: no page names readers and no member exists.",
             "name": "access_readers_malformed",
@@ -6608,6 +6943,15 @@
           {
             "category": "brain",
             "elapsed_ms": "<volatile>",
+            "message": "Not applicable: this brain has no members (gbrain access member add <id>).",
+            "name": "access_pages_read_by_nobody",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
             "message": "Not applicable: no attest credential reads named sources as the person (--attest-read person).",
             "name": "attest_read_shared_scope",
             "readiness_state": "not_applicable",
@@ -6640,6 +6984,23 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
+            "message": "Skipped (PGLite has no row-level security, so every guard reads its ledgers in full)",
+            "name": "guard_ledger_checks",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "closed": false
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Every owner-only delete trigger exists, so rows derived from a removed owner-only source stay owner-only",
+            "name": "owner_only_marks_triggers",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
             "message": "Skipped (PGLite is always UTF8)",
             "name": "database_encoding",
             "status": "ok"
@@ -6661,7 +7022,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 182 table(s) the applied migrations create exist.",
+            "message": "All 191 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "status": "ok"
           },
@@ -7572,6 +7933,20 @@
           {
             "category": "brain",
             "details": {
+              "ambiguous": 0,
+              "capped": false,
+              "docs": "docs/guides/repair.md#purged-page-facts",
+              "evidenced": 0,
+              "repair": "purged-page-facts"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No fact extracted from a page is left active after that page was purged.",
+            "name": "purged_page_facts",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "capped": false,
               "docs": "docs/guides/repair.md#conversation-labels",
               "evidenced": 0,
@@ -8056,6 +8431,69 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "behind": [],
+              "docs": "docs/guides/conversation-archive.md#doctor",
+              "enabled": true,
+              "enabled_by": "default",
+              "harnesses": [
+                {
+                  "harness": "claude-code",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "claude-code-files"
+                },
+                {
+                  "harness": "codex",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "codex-files"
+                },
+                {
+                  "harness": "openclaw",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "openclaw-files"
+                },
+                {
+                  "harness": "hermes",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "hermes-files"
+                },
+                {
+                  "harness": "grok",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "grok-files"
+                },
+                {
+                  "harness": "openclaw",
+                  "newest_archived_day": null,
+                  "newest_session_day": null,
+                  "readable": false,
+                  "reader": "openclaw-gateway"
+                }
+              ],
+              "held": [],
+              "reason": "on by default on a personal brain",
+              "source_id": "conversations",
+              "stale_days": 2
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "Conversation archive is on; no readable sessions for claude-code, codex, openclaw, hermes, grok (gbrain transcripts archive status names each reader).",
+            "name": "transcript_archive_freshness",
+            "readiness_state": "not_applicable",
+            "severity": "info",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "elapsed_ms": "<volatile>",
             "message": "No automatic embed-backfill is repeating the same failure.",
@@ -8304,21 +8742,20 @@
               "actor": "agent",
               "argv": [
                 "gbrain",
-                "export",
-                "--source",
-                "default",
-                "--dir",
-                "<BACKUP_DIR>/default",
+                "backup",
+                "create",
+                "--output",
+                "<BACKUP_FILE>",
                 "--brain",
                 "host"
               ],
-              "command": "gbrain export --source default --dir '<BACKUP_DIR>/default' --brain host",
+              "command": "gbrain backup create --output '<BACKUP_FILE>' --brain host",
               "consent": [],
-              "docs": "https://github.com/garrytan/gbrain/blob/master/docs/operations/backup-check.md",
+              "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/in-agent-setup.md#6-back-up-the-complete-local-database",
               "inputs": [
                 {
-                  "how": "Ask the user where backups should live (a directory outside the brain, ideally synced or on another disk).",
-                  "name": "BACKUP_DIR"
+                  "how": "Ask the user for an absolute path to a new archive file, in an existing private directory outside the brain (ideally another disk).",
+                  "name": "BACKUP_FILE"
                 }
               ],
               "next": "run",
@@ -8334,7 +8771,7 @@
                   "host"
                 ]
               },
-              "why": "Writes a Markdown copy of 'default' (pages and facts) to a directory outside the brain so it survives losing the database."
+              "why": "Writes a full snapshot of this PGLite brain (every source, page, fact, member, token and rule) to one archive outside the brain."
             },
             "message": "Not urgent yet: the brain holds 23 page(s)+fact(s) and is under 7 days old (backup coaching starts at 25 items or 7 days). 3 knowledge asset(s) lack verified recovery: default (not_a_git_repo), plain (not_a_git_repo), notes (no git remote). A source repo with a pushed git remote restores its Markdown files only, never DB-only pages, facts, config or credentials. Run `gbrain backup status` for each asset's fix command.",
             "name": "backup_coverage",
@@ -9371,6 +9808,18 @@
           {
             "category": "brain",
             "details": {
+              "missing": 0,
+              "path": "<home>/.gbrain/purge-events.jsonl",
+              "recent": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No purge in the last 30 days to check against the purge mirror at <home>/.gbrain/purge-events.jsonl.",
+            "name": "purge_mirror",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "sweeps": 0
             },
             "elapsed_ms": "<volatile>",
@@ -9390,54 +9839,6 @@
             "name": "missing_recorded_files",
             "readiness_state": "not_applicable",
             "severity": "info",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
-              "by_source": [
-                {
-                  "checked": 0,
-                  "other_writer": 0,
-                  "source_id": "default",
-                  "status": "known",
-                  "sync_deleted": 0,
-                  "tombstones": 0,
-                  "truncated": false,
-                  "unknown": 0
-                },
-                {
-                  "checked": 0,
-                  "other_writer": 0,
-                  "source_id": "notes",
-                  "status": "known",
-                  "sync_deleted": 0,
-                  "tombstones": 0,
-                  "truncated": false,
-                  "unknown": 0
-                },
-                {
-                  "checked": 0,
-                  "other_writer": 0,
-                  "source_id": "plain",
-                  "status": "known",
-                  "sync_deleted": 0,
-                  "tombstones": 0,
-                  "truncated": false,
-                  "unknown": 0
-                }
-              ],
-              "count": 0,
-              "docs": "docs/guides/repair.md#uncommitted-deletions",
-              "exact": true,
-              "other_writer_count": 0,
-              "purged": "Pages already purged cannot be restored by this command; only a backup (pg_dump, or gbrain backup create taken before the purge) can bring them back.",
-              "samples": [],
-              "truncated": false
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No soft-deleted page was removed by a sync while Git never held its file (0 tombstone(s) checked).",
-            "name": "uncommitted_sync_deletions",
             "status": "ok"
           },
           {
@@ -9623,75 +10024,27 @@
           {
             "category": "brain",
             "details": {
-              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-git-gap-census",
-              "errors": [],
-              "informational": true,
-              "partial_sources": [],
-              "sources": [
-                {
-                  "complete": true,
-                  "declared": {
-                    "alias_private": 0,
-                    "database_only": 0,
-                    "database_only_source": 0,
-                    "db_only_prefix": 0,
-                    "derive_folder": 0,
-                    "git_ignored": 0,
-                    "lineage_private": 0,
-                    "mirror_source": 0,
-                    "private": 0
-                  },
-                  "live_pages": 19,
-                  "pages": 19,
-                  "source_id": "notes",
-                  "states": {
-                    "database_ahead": 4,
-                    "declared_database_only": 0,
-                    "equal": 11,
-                    "git_ahead": 0,
-                    "undeclared_database_only": 0,
-                    "unparseable": 4,
-                    "unsafe_path": 0,
-                    "worktree_only": 0
-                  },
-                  "worktree": {
-                    "absent": 0,
-                    "clean": 18,
-                    "deleted": 0,
-                    "modified": 1,
-                    "untracked": 0
-                  }
-                }
-              ],
-              "sources_without_git_checkout": 2,
-              "timeout_ms": "<volatile>"
+              "counts": {
+                "by_class": {
+                  "clean": 0,
+                  "conflict": 0,
+                  "likely": 0,
+                  "thin": 0,
+                  "weak": 0
+                },
+                "by_kind": {
+                  "conflict": 0,
+                  "cross_source": 0,
+                  "in_source": 0,
+                  "thin": 0
+                },
+                "crowded_key_values": 0
+              },
+              "groups": []
             },
             "elapsed_ms": "<volatile>",
-            "message": "Informational, nothing to do: the database compared with the commit at HEAD, per source with a Git checkout. notes: 19 live page(s), 11 equal, 4 database_ahead, 4 unparseable. Page detail: gbrain sources git-gap <source-id>.",
-            "name": "db_ahead_of_git",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
-              "docs": "docs/designs/GIT_CANONICAL_MEMORY.md#the-model",
-              "sources": [],
-              "warn_seconds": 900
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No source is strict (git-canonical), so no index trails a commit.",
-            "name": "git_index_lag",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
-              "docs": "docs/guides/repair.md#facts-home",
-              "sources": []
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No source is strict (git-canonical), so no fact is required to have a Git home.",
-            "name": "strict_facts_outside_git",
+            "message": "No likely duplicate person or company pages.",
+            "name": "entity_duplicates",
             "status": "ok"
           },
           {
@@ -9715,19 +10068,6 @@
             "elapsed_ms": "<volatile>",
             "message": "No fact, take or link is indexed from a fence on an imported email, calendar, GitHub or transcript page.",
             "name": "outside_content_fences",
-            "status": "ok"
-          },
-          {
-            "category": "ops",
-            "details": {
-              "count": 0,
-              "docs": "docs/guides/troubleshooting.md#owner-host-stale",
-              "stale": [],
-              "stale_after_ms": "<volatile>"
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No managed write is waiting on an owner host.",
-            "name": "owner_host_stale",
             "status": "ok"
           },
           {
@@ -9801,6 +10141,60 @@
             "name": "storage_manifest",
             "readiness_state": "not_applicable",
             "severity": "info",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "elapsed_ms": "<volatile>",
+            "message": "Every fact line on 0 facts page(s) carries a date.",
+            "name": "facts_undated_lines",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "backup": {
+                "backend": false,
+                "carried_by": "database_backup",
+                "last_failure": null,
+                "last_success": null
+              },
+              "by_rule": {},
+              "checkouts": [],
+              "docs": "docs/guides/secret-store.md#health-and-backups",
+              "entries": 0,
+              "keys": {
+                "current": null,
+                "escrow_exported": [],
+                "in_use": [],
+                "missing": [],
+                "origin": "none",
+                "present": []
+              },
+              "occurrences": 0,
+              "spooled": 0,
+              "unreferenced": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "The secret store holds no entries.",
+            "name": "secret_store",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "details": {
+              "entity_basis": "reserved_page",
+              "identifier_kinds": [],
+              "identifier_shared": 0,
+              "identifiers": 0,
+              "owner_member_set": false,
+              "person_types_unavailable": false,
+              "several_pages": false,
+              "unbound_google_sources": 0
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No owner identifier yet: set the owner member's email (gbrain access member set <id> --email <addr>) or connect a Google source. The owner page is memory/owner.",
+            "name": "owner_identity",
             "status": "ok"
           },
           {
@@ -10416,14 +10810,14 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.6.0+b2cec967 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.7.0+e142684a is current (no successor declared)",
             "name": "pack_upgrade_available",
             "status": "ok"
           },
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "5 distinct typed values (pack gbrain-base-v2 declares 24)",
+            "message": "5 distinct typed values (pack gbrain-base-v2 declares 25)",
             "name": "type_proliferation",
             "status": "ok"
           },

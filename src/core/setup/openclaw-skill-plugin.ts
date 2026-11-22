@@ -36,7 +36,6 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
-import { bunSpawnSync } from '../spawn.ts';
 import { VERSION } from '../../version.ts';
 import { buildSkillIndex, catalogStatus } from '../skills/resolver/build.ts';
 import { ResolverError } from '../skills/resolver/errors.ts';
@@ -44,6 +43,7 @@ import { logsDir, skillIndexRoot } from '../skills/resolver/paths.ts';
 import { readDirSources } from '../skills/resolver/sources.ts';
 import { openclawConfigPath, openclawStateDir, parseJson5ish, resolveOpenclawWorkspace } from './brain-first.ts';
 import { openclawSkillLoaderJs, openclawSkillWorkerJs } from './openclaw-skill-plugin-code.ts';
+import { openclawPluginRegistered, runOpenclawCli } from './openclaw-turn-plugin.ts';
 import { catalogSkillIds, pinnedBlockFor } from './skill-pins.ts';
 import { readResolverConfig } from './skill-resolver-config.ts';
 import { laneTurnSettings } from '../skills/resolver/config.ts';
@@ -60,6 +60,8 @@ export interface OpenclawSkillAgentState {
   skill_dirs: string[];
   top_k: number;
   min_match: string;
+  /** skills.resolver.top_gate when set (0 turns the gate off); unset leaves the resolver's default. */
+  top_gate?: number;
   /** skills.resolver.pinned: skills OpenClaw loads itself, so they are never suggested. */
   exclude_ids: string[];
   live_fraction: number;
@@ -80,7 +82,7 @@ export interface OpenclawSkillResult {
   error?: OpenclawSkillError;
 }
 
-type Run = (argv: string[]) => { ok: boolean; output: string };
+type Run = (argv: string[]) => { ok: boolean; output: string; stdout?: string };
 
 export interface OpenclawSkillDeps {
   openclawBin?: string | null;
@@ -91,11 +93,6 @@ export interface OpenclawSkillDeps {
 export const openclawSkillPluginDir = (): string => join(openclawStateDir(), 'gbrain', OPENCLAW_SKILL_PLUGIN_ID);
 export const openclawSkillStatePath = (home: string): string => join(home, OPENCLAW_SKILL_STATE_FILE);
 export const openclawSkillLibDir = (home: string): string => join(home, 'lib');
-
-function defaultRun(argv: string[]): { ok: boolean; output: string } {
-  const r = bunSpawnSync(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env, timeout: 120_000 });
-  return { ok: r.exitCode === 0, output: `${r.stdout.toString()}${r.stderr.toString()}`.trim() };
-}
 
 function which(name: string): string | null {
   try { return Bun.which(name, { PATH: process.env.PATH ?? '' }); } catch { return null; }
@@ -164,12 +161,7 @@ const installArgv = (bin: string, dir: string): string[][] => [
 
 /** Whether OpenClaw's config already loads, enables and allows the plugin (so no CLI call is needed). */
 export function openclawSkillPluginRegistered(dir = openclawSkillPluginDir()): boolean {
-  try {
-    const cfg = parseJson5ish(readFileSync(openclawConfigPath(), 'utf8')) as { plugins?: { load?: { paths?: unknown }; entries?: Record<string, { enabled?: unknown; hooks?: { allowConversationAccess?: unknown } }> } } | undefined;
-    const entry = cfg?.plugins?.entries?.[OPENCLAW_SKILL_PLUGIN_ID];
-    const paths = Array.isArray(cfg?.plugins?.load?.paths) ? cfg!.plugins!.load!.paths as unknown[] : [];
-    return !!entry && entry.enabled !== false && entry.hooks?.allowConversationAccess === true && paths.includes(dir);
-  } catch { return false; }
+  return openclawPluginRegistered(OPENCLAW_SKILL_PLUGIN_ID, dir);
 }
 
 /** Build the library from this gbrain's source and keep it at <lib>/<sha256>.mjs, writable by its owner only; the prune keeps every library a consumer's state (OpenClaw, Pi) still names. */
@@ -208,7 +200,8 @@ function hostSkills(run: Run, bin: string, agentId: string): { listed: Set<strin
   const r = run([bin, 'skills', 'list', '--json', '--agent', agentId]);
   if (!r.ok) return null;
   try {
-    const j = JSON.parse(r.output.slice(r.output.indexOf('{'))) as unknown;
+    const stdout = r.stdout ?? r.output;
+    const j = JSON.parse(stdout.slice(stdout.indexOf('{'))) as unknown;
     const list = Array.isArray((j as { skills?: unknown })?.skills) ? (j as { skills: Array<Record<string, unknown>> }).skills : null;
     if (!list) return null;
     const named = list.filter((e) => e && typeof e.name === 'string');
@@ -216,6 +209,21 @@ function hostSkills(run: Run, bin: string, agentId: string): { listed: Set<strin
       : e.eligible === true && e.disabled !== true && e.blockedByAgentFilter !== true && e.blockedByAllowlist !== true);
     return { listed: new Set(named.map((e) => e.name as string)), visible: new Set(named.filter(shows).map((e) => e.name as string)) };
   } catch { return null; }
+}
+
+/**
+ * Doctor's re-check of what setup filtered: the agent's catalog skills that setup still offers (not in excluded) but
+ * OpenClaw now hides from the agent's model (hidden) or no longer lists at all (cut, its load limits). Read-only; null
+ * with no openclaw on PATH, a failed list, or a list naming none of the catalog.
+ */
+export function openclawHostDrift(agentId: string, catalogIds: string[], excluded: string[], deps: OpenclawSkillDeps = {}): { hidden: string[]; cut: string[] } | null {
+  const bin = deps.openclawBin !== undefined ? deps.openclawBin : which('openclaw');
+  if (!bin) return null;
+  const host = hostSkills(deps.run ?? ((argv) => runOpenclawCli(argv, 20_000)), bin, agentId);
+  if (!host || !catalogIds.some((n) => host.listed.has(n))) return null;
+  const offered = catalogIds.filter((n) => !excluded.includes(n) && !host.visible.has(n));
+  const cut = offered.filter((n) => !host.listed.has(n));
+  return { hidden: offered.filter((n) => !cut.includes(n)), cut };
 }
 
 const someNames = (ids: string[]) => `${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}`;
@@ -235,18 +243,18 @@ export interface OpenclawSkillSyncOptions {
 }
 
 /** The lane's own turn settings for openclaw (per_harness, then the global keys), else the OpenClaw defaults. Throws skill_resolver_config_invalid on a bad value, as every lane does. */
-function openclawLaneConfig(home: string): { top_k: number; min_match: string; exclude_ids: string[] } {
+function openclawLaneConfig(home: string): { top_k: number; min_match: string; top_gate?: number; exclude_ids: string[] } {
   const read = readResolverConfig(home);
   const section = read.state === 'ok' ? (read.doc.skills as { resolver?: Record<string, unknown> } | undefined)?.resolver ?? {} : {};
   const s = laneTurnSettings(section, 'openclaw');
-  return { top_k: s.top_k ?? OPENCLAW_TOP_K_DEFAULT, min_match: s.min_match_strength ?? OPENCLAW_FLOOR_DEFAULT, exclude_ids: s.exclude ?? [] };
+  return { top_k: s.top_k ?? OPENCLAW_TOP_K_DEFAULT, min_match: s.min_match_strength ?? OPENCLAW_FLOOR_DEFAULT, ...(s.top_gate !== undefined ? { top_gate: s.top_gate } : {}), exclude_ids: s.exclude ?? [] };
 }
 
 /** Turn the plugin on (live or shadow) for some agents, or refresh what is on. Never throws for an expected failure. */
 export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): Promise<OpenclawSkillResult> {
   const { home, dryRun } = opts;
   const deps = opts.deps ?? {};
-  const run = deps.run ?? defaultRun;
+  const run = deps.run ?? runOpenclawCli;
   const out: OpenclawSkillResult = { mode: opts.mode ?? 'live', steps: [], agents: [], notes: [] };
   const fail = (e: OpenclawSkillError) => ({ ...out, error: e });
   const bin = deps.openclawBin !== undefined ? deps.openclawBin : which('openclaw');
@@ -296,11 +304,11 @@ export async function syncOpenclawSkillPlugin(opts: OpenclawSkillSyncOptions): P
     const cut = host ? hidden.filter((n) => !host.listed.has(n)) : [];
     const shut = hidden.filter((n) => !cut.includes(n));
     if (shut.length) out.notes.push(`agent ${id}: ${shut.length} skill(s) OpenClaw hides from this agent's model (ineligible on this host, outside its skill filter, or model invocation off) are never suggested: ${someNames(shut)}`);
-    if (cut.length) out.notes.push(`agent ${id}: OpenClaw does not list ${cut.length} of ${catalog}'s skills (dropped at load by skills.limits.maxCandidatesPerRoot, or not in its skill roots), so they are never suggested: ${someNames(cut)} (skill_resolver_host_load_cut)`);
+    if (cut.length) out.notes.push(`agent ${id}: OpenClaw does not list ${cut.length} of ${catalog}'s skills (dropped at load by skills.limits.maxCandidatesPerRoot or skills.limits.maxSkillsLoadedPerSource, or not in its skill roots), so they are never suggested: ${someNames(cut)} (skill_resolver_host_load_cut)`);
     const pins = dryRun ? { block: '', ids: [], unknown: [] as string[] } : pinnedBlockFor(home, catalog, 'openclaw');
     agents[id] = {
       mode: opts.mode ?? before?.mode ?? 'live', catalog, skill_dirs: dirs,
-      top_k: lane.top_k, min_match: lane.min_match, exclude_ids: [...new Set([...lane.exclude_ids, ...hidden])],
+      top_k: lane.top_k, min_match: lane.min_match, ...(lane.top_gate !== undefined ? { top_gate: lane.top_gate } : {}), exclude_ids: [...new Set([...lane.exclude_ids, ...hidden])],
       live_fraction: tune.live_fraction ?? before?.live_fraction ?? 1, pins_route: tune.pins_route ?? before?.pins_route ?? 'system',
       pinned_block: pins.block, pinned_ids: pins.ids, owner_sender_ids: tune.owner_sender_ids ?? before?.owner_sender_ids ?? [],
     };
@@ -418,7 +426,7 @@ export function removeOpenclawSkillPlugin(opts: { home: string; agents: string[]
     const uninstall = [bin ?? 'openclaw', 'plugins', 'uninstall', OPENCLAW_SKILL_PLUGIN_ID, '--force'];
     if (opts.dryRun) out.steps.push({ step: 'install', action: 'remove', detail: `${shown(uninstall)}, then ${dir}` });
     else {
-      const r = bin ? (deps.run ?? defaultRun)(uninstall) : { ok: false, output: 'no openclaw on PATH' };
+      const r = bin ? (deps.run ?? runOpenclawCli)(uninstall) : { ok: false, output: 'no openclaw on PATH' };
       if (!r.ok) {
         if (prior) atomicWriteTextFile(openclawSkillStatePath(opts.home), `${JSON.stringify({ ...prior, agents }, null, 2)}\n`, { freshMode: 0o600 });
         return { ...out, error: { code: 'skill_resolver_plugin_not_installed', message: `Every agent is off (the plugin injects nothing now), but \`${shown(uninstall)}\` did not run (${lastLine(r.output)}), so ${dir} stays in place.`, commands: [shown(uninstall)], argv: uninstall, recovery: `partial: state set to off; run the command on the OpenClaw host, then delete ${dir}` } };
