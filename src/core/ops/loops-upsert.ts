@@ -46,7 +46,7 @@ export const loopsUpsertOperation = (): Operation => ({
     due_at: { type: 'string', description: 'Optional ISO deadline with timezone. Omission preserves an existing deadline; clear_due_at clears it.' },
     correct_activity_at: { type: 'boolean', description: 'Explicitly replace an incorrect activity timestamp on an open loop, including moving it backward. Does not reopen closed loops.' },
     clear_due_at: { type: 'boolean', description: 'Clear an existing deadline when it is unsupported or withdrawn.' },
-    evidence: { type: 'array', description: 'Evidence objects with optional message_id, page_slug, quote. Replaces existing evidence; defaults to [].' },
+    evidence: { type: 'array', items: { type: 'object', properties: { message_id: { type: 'string' }, page_slug: { type: 'string' }, quote: { type: 'string' } } }, description: 'Evidence objects with optional message_id, page_slug, quote. Replaces existing evidence; defaults to [].' },
   },
   mutating: true,
   scope: 'write',
