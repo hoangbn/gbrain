@@ -84,7 +84,7 @@ const remember: Operation = {
     },
     ttl: {
       type: 'string',
-      description: '"30d", "12h", ISO; omit = never.',
+      description: '"30d", "12h", ISO; omit=never.',
     },
     valid_from: {
       type: 'string',
@@ -106,7 +106,7 @@ const remember: Operation = {
     },
     share: {
       type: 'boolean',
-      description: 'Members save privately, owner shared; true: all source readers recall it. Not for facts about a person.',
+      description: 'Members private, owner shared; true shares to source. Not for facts about a person.',
     },
     visibility: {
       type: 'string',
@@ -119,12 +119,12 @@ const remember: Operation = {
     claim_value: { type: 'number', description: 'Typed claim value (finite number).', fullSurfaceOnly: true },
     claim_unit: { type: 'string', description: 'Typed claim unit, e.g. USD.', fullSurfaceOnly: true },
     claim_period: { type: 'string', description: 'Typed claim period, e.g. monthly.', fullSurfaceOnly: true },
-    facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, other); no entity: your own profile.', fullSurfaceOnly: true },
+    facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.', fullSurfaceOnly: true },
   },
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', idempotentHint: true },
+  annotations: { title: 'remember (memory write)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {
@@ -286,7 +286,8 @@ const entity: Operation = {
       const notice = ambientMissNotice('entity', walk, misses.filter(m => m.foundIn !== walk.ambient?.sourceId));
       if (notice) ctx.emitNotice?.(notice);
     };
-    if (p.names !== undefined) {
+    const emptyNamesBesideName = Array.isArray(p.names) && p.names.length === 0 && typeof p.name === 'string' && p.name.trim() !== '';
+    if (p.names !== undefined && !emptyNamesBesideName) {
       const { ENTITY_NAMES_MAX, lookupEntityNames } = await import('./verbs/entity-names.ts');
       const names = Array.isArray(p.names) ? p.names.filter((n): n is string => typeof n === 'string' && n.trim() !== '') : [];
       if (p.name !== undefined || !names.length || names.length > ENTITY_NAMES_MAX) {

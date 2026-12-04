@@ -73,7 +73,8 @@ VMs a unit shard takes the same time on 4, 8 and 16 vCPUs; the serial pool and
 and PgBouncer/RLS lanes moved down one size after three paired runs (GST-3002):
 the soak's peak memory stayed under 25% of 8 GB and its slowest arm (postgres)
 went from a 5.2 to a 10.0 minute median, still shorter than the run's longest
-job, Managed-sync convergence at about 17 minutes. Selected E2E workers run one file at a time and
+job, the PGLite crash robot at about 13 minutes (Managed-sync convergence took
+about 17 until it split into three cells). Selected E2E workers run one file at a time and
 fit on 2 vCPUs. Re-measure (`ubi-runner.sh run -s standard-N`) before resizing a
 runner: more CPU does not shorten a single-process job; critical path
 comes first, vCPU-minutes second.
@@ -342,6 +343,9 @@ files, one Bun process per file as the unit loop does (green baseline required),
 (`git diff M^1 M -- <product files> | git apply -R`; tests and docs stay),
 reruns, restores, checks the tree is identical and re-verifies green. Hunks
 that no longer apply at `<head>` are audited at the merge commit itself.
+Never pass `--prs` with open outside PR heads: it trial-merges those heads and
+runs their tests, and outside code is never run
+([RELEASING.md](RELEASING.md), fix waves).
 
 Results use the helper's vocabulary (`discriminates`, `does_not_discriminate`,
 `vacuous_failure`) plus `setup_failed`, `conflict` and `not_audited`, with a
@@ -572,8 +576,9 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   a brain whose config says `engine: 'rust'`, both filled from `test/fixtures/rust-cli-parity-brain/`. A command ends
   `equal`, `refused` with the typed `engine_capability_missing`, or `diverged` (another answer or an untyped error),
   and only `diverged` fails. It needs the addon from `bun run rust:build` and skips without it;
-  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test
-  and `test/rust-cli-source-target.test.ts`.
+  `GBRAIN_TEST_REQUIRE_RUST_ADDON=1` makes a missing addon an error, which the Rust engine workflow sets for this test,
+  `test/rust-cli-source-target.test.ts` and `test/rust-engine-private-reads.test.ts` (the page, link, timeline and
+  keyword-count reads under `excludePrivate` on a real Rust store, which the shadow compares).
 
 ### Native writer locks
 
@@ -679,7 +684,14 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
-`macos-validation` label. It uses no secrets and has a 90-minute cap. It checks
+`macos-validation` label. A dispatch runs both jobs only when its open pull
+request's diff can change macOS behavior (`scripts/ci-macos-scope.sh`, the same
+filter as `test.yml`'s darwin cells) or when it sets the `macos` input
+(`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
+pure-TypeScript change leaves GitHub's five shared macOS runners to master. It
+uses no secrets; the validation job has a 90-minute cap and the typecheck job a
+15-minute one (one 750-second tsc attempt, bounded by `scripts/ci-typecheck.sh`
+itself, since the runner has no `timeout` binary). It checks
 the device-identity re-stamp (#5604) on real APFS (the step first asserts an
 APFS volume with a non-zero birth time and inode; the device-number change
 stays simulated: runners never reboot), runs the PGLite checkpoint
@@ -698,8 +710,8 @@ evidence for a change before it merges. `test.yml`'s security matrix,
 
 ### Keeping CI partitions balanced
 
-Required CI runs 46 weighted unit workers, four serial workers with bounded
-per-file pools, and up to eight selected E2E workers. E2E selection and exclusions
+Required CI runs 64 weighted unit workers, four serial workers with bounded
+per-file pools, and up to 32 selected E2E workers (`MAX_E2E_WORKERS` in `scripts/e2e-matrix.ts`). E2E selection and exclusions
 run once before setup; the resulting file lists are frozen and executed against
 separate Postgres services. An explicit empty selection launches no tests;
 selection errors, failed workers, cancellations, and unexpected skips fail the
@@ -790,8 +802,8 @@ Selected E2E direct-only run would duplicate it), persistence-validation.yml, th
 `openclaw-skill-resolver` job (it needs the OpenClaw CLI) and the live-key lanes.
 `test/scripts/e2e-wiring.test.ts` requires every excluded file to have a named
 owner. Locally, `ci:local:diff` and `ci:ubicloud:diff` run gitleaks and
-`scripts/ci-doc-checks.sh` (llms freshness, KEY_FILES byte caps, documented
-paths, skill references, privacy guards) on a doc-only diff and the full gate
+`scripts/ci-doc-checks.sh` (llms freshness, the Rust engine status page, KEY_FILES
+byte caps, documented paths, skill references, privacy guards) on a doc-only diff and the full gate
 otherwise.
 
 ### Refactor wave 1 goldens
@@ -1124,8 +1136,8 @@ normalizes `COVERAGE_DIR` to an absolute path before moving `HOME`, and
 coverage lane). Both names avoid the `GBRAIN_` prefix so the env scrub keeps
 them.
 
-**Two corpora.** `prCorpus` is the 52 coverage-collecting lanes in
-`test.yml` (46 unit shards, 4 serial partitions, `slow-entity-resolve-perf` and
+**Two corpora.** `prCorpus` is the 70 coverage-collecting lanes in
+`test.yml` (64 unit shards, 4 serial partitions, `slow-entity-resolve-perf` and
 `slow-brainbench-e2e`), identical on every PR; the gates run against it.
 `fullCorpus` is the nightly (or manual `full_corpus=true`) set in `e2e.yml`:
 `coverage-full-{unit,serial,slow,e2e}` plus `coverage-full-report`, every lane
@@ -1185,10 +1197,10 @@ spawned CLI processes undercounts, and `src/cli.ts` carries a permanent
 record; the summary lists those as a count and a sorted list, never a
 percentage.
 
-**Local smoke** (one shard of 46; this checks the plumbing, not the number):
+**Local smoke** (one shard of 64; this checks the plumbing, not the number):
 
 ```bash
-COVERAGE_DIR=$PWD/.coverage bash scripts/test-shard.sh 1 46 \
+COVERAGE_DIR=$PWD/.coverage bash scripts/test-shard.sh 1 64 \
   && bun scripts/merge-lcov.ts --out-lcov .coverage/merged.lcov --out-json .coverage/summary.json .coverage \
   && bun scripts/render-coverage-summary.ts --summary .coverage/summary.json --structural scripts/structural-suites.tsv
 ```
@@ -1217,6 +1229,7 @@ Triage rule: a `warn-pass` EXIT-HANG line in `.context/test-summary.txt` is NOT 
 - `test/e2e/*.test.ts`: real-Postgres E2E, skipped when `DATABASE_URL` is unset. `test/phantom-redirect-engine-parity.test.ts` also rides this lane (its PGLite arm lives in `test/`; its Postgres arm needs a `DATABASE_URL` lane). `run-e2e.sh` wraps each file in a hard outer timeout (default 180s, `GBRAIN_E2E_FILE_TIMEOUT=<seconds>` overrides) because a blocking PGLite WASM call can outlive Bun's timer-based `--timeout`; LLM-bound Tier 2 files get four times the cap.
 - `tests/heavy/*.sh`: ops-shape shell scripts (pg_upgrade matrix, RSS budget, read latency under sync, sync lock regression) costing minutes; `bun run test:heavy` or the nightly `heavy-tests.yml`. Files prefixed `_` are helpers the runner skips. `tests/heavy/README.md` says when a script belongs here instead of `*.slow.test.ts`.
 - `test/fuzz/*.test.ts`: property-based fuzzing in the default loop (about 3s). Targets in `pure-validators.test.ts` must pass `scripts/check-fuzz-purity.sh` (in `verify`), which bundles each target and rejects `node:fs`, `node:child_process` and engine imports; others live in `mixed-validators.test.ts` or `filesystem-validators.test.ts`.
+- `test/dtu/*.test.ts`: loopback HTTP digital twin E2E suites in the default parallel unit loop (no Docker/Postgres or paid API keys). Twins under `test/dtu/twins/` and contract validators under `test/dtu/contracts/` exercise real HTTP paths via `GBRAIN_GOOGLE_API_BASE_URL` (strict `http://127.0.0.1` / `http://[::1]` origin in `src/core/google/base-url.ts`) and `OPENAI_BASE_URL`; set `DTU_ARTIFACT_DIR` to emit repeatable JSON + Markdown run artifacts (`test/dtu/artifacts.ts`).
 
 The taxonomy above is LANE-based (where a test runs). A second, orthogonal axis is INTENT:
 

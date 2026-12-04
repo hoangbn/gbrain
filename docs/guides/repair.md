@@ -248,7 +248,7 @@ work behind exits 0, so scripts should also check `results[].complete`.
 | --- | --- | --- | --- |
 | `timeline` | `timeline_history` | Re-saves each page with its current body through a revision-bound `put_page`. The save writes each database-only timeline entry back into the page as a bullet preceded by `<!-- gbrain:materialized v1 <hash> -->`. | `kept_unrenderable_rows`: entries that would change if written as a bullet (for example an empty source). They stay in the database. |
 | `visibility` | `derived_visibility` | Stamps an explicit `visibility` on extracted atoms and synthesized concepts. An atom takes its origin page's visibility, and becomes `private` when a rename moved its origin to a private page; transcript atoms and atoms whose origin is gone become `private`; a concept takes the strictest visibility of its input atoms. A concept input found only through an atom's `concepts:` list counts as private. Atoms are repaired before concepts. It never loosens an explicit value: `private` stays `private`, and `world` can only become `private`. A missing value is stamped with the origin's value, which is `world` when the origin page is public. | `concepts_without_lineage`: concepts whose inputs cannot be found. One with no visibility is stamped `private` (what remote readers already treat it as), so the doctor warning clears; an explicit value stays as it is. `atoms_origin_gone_to_private` counts atoms made private because their origin page no longer exists. |
-| `request-indexes` | `persistence_request_indexes` | Creates a missing request-table index (the managed sync checkpoint pair, the purge slug index, the dream postprocess request-id index, the write claims' foreground-commit index, the failed-writes replay and page-sequence indexes), or drops an INVALID one (left by an interrupted concurrent build) and rebuilds it, on a brain whose schema version is already current. Postgres builds each index `CONCURRENTLY`, one at a time, so writes continue; PGLite builds inline. It changes no user data, takes no journal admission and runs brain-wide (`--source` does not narrow it). See [managed sync request indexes](#request-indexes). | `building`: an index another session is still building; it is never dropped. |
+| `request-indexes` | `persistence_request_indexes` | Creates a missing request-table index (the managed sync checkpoint pair, the purge slug index, the dream postprocess request-id index, the write claims' foreground-commit index, the failed-writes replay and page-sequence indexes, the gate evidence read's `persistence_requests_created` and `persistence_requests_committed_seen`, the sync tail's `persistence_requests_pass` and the atom batch read's `persistence_requests_atom_run`), or drops an INVALID one (left by an interrupted concurrent build) and rebuilds it, on a brain whose schema version is already current. Postgres builds each index `CONCURRENTLY`, one at a time, so writes continue; PGLite builds inline. It changes no user data, takes no journal admission and runs brain-wide (`--source` does not narrow it). See [managed sync request indexes](#request-indexes). | `building`: an index another session is still building; it is never dropped. |
 | `connector-fences` | none (a `connector_fence_below_timeline` refusal names it) | Moves a facts or takes fence that sits below the timeline sentinel of a Google or GitHub page into the page body through a revision-bound `put_page`, so the connector's next re-render carries the fence instead of refusing. Then re-attempt the held item with `gbrain sources retry-held <source>`. | `kept_ambiguous_pages`: pages whose fences are duplicated, unbalanced or unparseable. Move the fence by hand: read the page, place the fence above the `<!-- timeline -->` line, and save it with the current `expected_revision`. |
 | `take-supersession` | none | Rebuilds `takes.superseded_by` for supersession chains written before the pointer moved onto the old fence row (#5886). Each struck take is linked to the row that replaced it only from evidence: a committed `takes_supersede` receipt, a stored `superseded_by`, or a row carrying the old `superseded by #<own row>` pointer with exactly one possible predecessor. The pointer is written onto the old row (`<source>; superseded by #N`) and stale self-pointers are dropped through a revision-bound `put_page`; a page whose fence is already right but whose stored pointers differ is reprojected without a page write. See [take supersession](#take-supersession). | `ambiguous_pages` / `ambiguous_rows`: pages where a new row has two or more possible predecessors, or where evidence conflicts. The preview lists each with its candidates and the manual edit; nothing on them changes. `unparsed_pages`: pages whose takes fence does not parse cleanly. |
 | `accepted-takes` | none | Explicit-only, preview-bound. Restores takes that accepting a held strike-through or kind change removed on v0.60.253.0 (`gbrain trust confirm tp<id>` ran a `takes_remove` instead of applying the change). It restores only what the records prove: the accepted proposal, the `takes_remove` receipt bound to it, the page version that receipt archived (the row the accept should have applied) and the reservation row still holding its number. `--apply --expect <hash>` republishes each page with that row through a revision-bound `put_page`. See [accepted takes](#accepted-takes). | `version_missing` (the archived version was pruned), `row_number_in_use` (the number holds a take again), `page_missing`, `fence_unreadable`. A grade or resolution the database alone held is not in any record and is not restored. |
@@ -374,7 +374,12 @@ so the write queue grows and sync never commits), and
 `persistence_requests_request_id`, which dream synthesis uses to
 find each child's committed page, and (#8707) `persistence_requests_replay_id`
 and `persistence_requests_slug_sequence`, which `gbrain repair failed-writes`
-reads to find replay attempts and the later requests of a page. When that lookup, or a postprocess request
+reads to find replay attempts and the later requests of a page. It also builds
+`persistence_requests_created` and `persistence_requests_committed_seen`
+(migration v344, the segmented-storage gate evidence read), and
+`persistence_requests_pass` and `persistence_requests_atom_run` (migration
+v345), which a managed sync's last step and the atom upkeep's batch reads use
+to find their rows without scanning every receipt of the source. When that lookup, or a postprocess request
 read, still hits the statement timeout, the synthesis pass is deferred rather
 than failed: the phase warns `postprocessing deferred`, the pages stay
 unstamped, and the next pass finishes them without another synthesis call. After
@@ -1941,8 +1946,10 @@ canonical owner host (`not_owner_host` elsewhere), and refuses a remote caller.
 The preview lists each group with its pages, ids, revisions and verdict, using the same rule as sync:
 
 - **Verified duplicates** (no reason): exactly one page is the page the path names, every page holds the same inline
-  body, the file is readable, no two explicit frontmatter `id`s differ, the pages share one visibility and one trust
-  tier, no other page has slug-keyed fact withdrawals or purges or a file at its own slug path, and no other page holds a
+  body, the file is readable, no two explicit frontmatter `id`s differ, no page is restricted (no `readable_by`, folder
+  rule, private visibility or restricted origin), the pages share one visibility and one trust tier, no other page has
+  slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
+  `notes/example-` names this very file, #10648), and no other page holds a
   manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
   merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
   attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
@@ -2235,8 +2242,11 @@ The preview lists a retired atom only when all of these hold:
   (a `stale-atoms` retirement is never listed);
 - its origin is still there: a live page of the same source (`source_slug`), or
   a transcript (`source_path`);
-- no live atom of the same origin carries a different source hash, so no later
-  extraction replaced it;
+- no live atom of the same origin carries a different source hash, and no atom
+  generation that retired this atom has a live successor of the same owner (at
+  the same or a later generation) that owns a live atom of this origin (so
+  neither a newer-hash nor a same-hash live replacement is revived as a
+  duplicate);
 - it belongs to the origin's most recently retired generation (its source hash
   is the hash of the origin's latest `managed-reextract` retirement), so an older
   generation that a later non-empty extraction replaced is never revived.
@@ -2263,10 +2273,15 @@ The batch purge (the maintenance cycle, `gbrain pages purge-deleted` and the
 unmanaged bulk delete) holds every atom the preview would list for 30 days
 after its deletion instead of the usual 72 hours, so an operator who upgrades
 late can still restore it. An explicit `gbrain delete <slug> --purge` is not
-held. Doctor `atom_retirements_restorable` warns while such atoms exist, with
-their count, origins, oldest and newest retirement and the date the first hold
-ends; its fix is the read-only preview. Show the user the preview before
-running the apply.
+held. Intentional withdrawal and rename retirements stamp `retired_by: extract-atoms`
+rather than `managed-reextract`, so `atoms-restore` never offers to revive
+withdrawn or private-renamed claims. Doctor `atom_retirements_restorable`
+warns on the exact same restorable set (both legacy and generation-ledger-recorded
+retirements), with their count, origins, oldest and newest retirement and the
+date the first hold ends; its fix is the read-only preview. When a doctor run
+cannot finish within its budget and replays a cached result, it marks the check
+`exact: false` and notes that counts may be stale. Show the user the preview
+before running the apply.
 
 ### Atom fence rows
 
@@ -5553,7 +5568,19 @@ The message names the guide for the harness you asked for (OpenClaw:
   `gbrain bootstrap harness --harness <claude-code|codex>`.
 - `unowned_entry`: the harness configuration already has an entry under the
   same MCP server name, and its hash is not one this setup recorded (you or
-  another tool wrote it, or you edited it). Setup never overwrites it. A bare
+  another tool wrote it, or you edited it). Setup never overwrites it. A plain
+  `claude mcp add gbrain -- <gbrain> serve` (or `codex mcp add`) entry that
+  starts this install's own gbrain binary with `serve` alone and no env but
+  this install's `GBRAIN_HOME` is not refused: setup adopts it, rewrites it to
+  start through its launcher with the surface it served (`mcp_surface`, else
+  `full`, unless you pass `--surface`) and keeps it on `--remove`. On Codex,
+  valid `[mcp_servers.<name>.env]` user env override subtables (without a
+  conflicting brain or database selector such as `GBRAIN_HOME`, `GBRAIN_SOURCE`,
+  `GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL`, `DATABASE_URL` or `HOME`) and
+  `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim
+  rather than treated as an edited entry; `--remove` preserves the server entry
+  whenever user subtables remain so Codex is never left with an orphaned
+  transport-less server. Any other bare
   `claude mcp add` or `codex mcp add` registration is the usual cause: keep
   it and run `gbrain setup <claude-code|codex> --instructions-only`, which
   adds the brain-first block and the per-turn hook and leaves the entry alone.
@@ -5731,6 +5758,57 @@ own pages, and its `fix` is the next step this connection can actually take:
 
 A fix never names a call the connection cannot make: read-only access,
 operator pins, the grant's snapshot and `GBRAIN_MCP_FORCE_SURFACE` all hold.
+
+<a id="identity-backfill"></a>
+## Identity backfill
+
+Pages imported from Google Mail or iMessage before `speaker_owner` existed
+do not carry an owner speaker marker, so conversation extraction leaves owner
+claims unlinked as `speaker unknown`. `gbrain identity backfill` is a
+preview-first local command that stamps `speaker_owner` onto stored pages
+where the page itself proves which speaker is the owner:
+
+```bash
+gbrain identity backfill --source <id> --json
+gbrain identity backfill --source <id> --apply --expect <preview_hash> --json
+```
+
+What it checks and guarantees:
+
+- **Preview first, $0 spend:** running without `--apply` reads the source
+  (optionally narrowed with `--slugs <a,b>` and `--limit <n>`, default 200, max
+  1000) and prints eligible counts, skip reasons, sample slugs,
+  `estimated_spend_usd: 0`, and a `preview_hash`. Applying requires `--apply
+  --expect <preview_hash>` and refuses `--dry-run` alongside `--apply`.
+- **No paid re-extraction:** backfilling updates only `speaker_owner` in
+  frontmatter, keeps verified connector authorship intact, preserves existing
+  embeddings and Chronicle ledger entries, and never moves an extraction
+  watermark.
+- **Canonical writes:** unmanaged Google files resolve under `config.g_dir`
+  (falling back to `source.local_path`); files tracked in Git commit through
+  `gbrain git commit-push` under the repository commit lock, while non-Git
+  directories and untracked files are written atomically in place (`0600`)
+  without staging (other Git inspection errors refuse with `git_unavailable`).
+  Unmanaged iMessage uses the owned-folder writer, and managed sources publish
+  through the coordinator and honor `writer_coordinator_required`.
+- **Recovery contract:** `commit_lock_busy` retries once before failing with
+  `fix.argv` pointing to the same approved apply; `write_pending` exits 10
+  with `fix.argv` naming `gbrain write-request -- <id>`; `shared_source_unowned`
+  (including an iMessage incarnation that previously recorded owner facts for
+  another member) and `preview_changed` carry read-only `fix.argv` recovery
+  commands. Passing `--brain <name>` pins that brain in `apply_argv` and
+  `fix.argv`.
+- **Stored-page evidence limits:** backfill works only from what the stored
+  connector page holds (connector authorship, matching Google account, `SENT`
+  label, a single sent-arrow heading on legacy Gmail threads, explicit
+  `group: false` on iMessage 1:1 chats, message counts, and label-collision
+  checks). Group iMessage chats (`group_unproven`), multi-arrow legacy Gmail
+  threads, and any page that fails a structural or collision check are skipped
+  rather than guessed.
+
+After applying backfill, link any previously `speaker unknown` owner facts
+with `gbrain facts relink --owner --source <id>` (see
+[Owner facts](facts-relink.md#owner)).
 
 ## Related
 

@@ -6,7 +6,8 @@ These methods work on the pages of [Pages](pages.md). The one key they add is th
 
 Every date is an ISO string with microseconds (`2026-08-10T12:00:00.000123Z`) or `null`; the
 TypeScript members turn them into `Date` where PGLite returns one. Text sorts in byte order.
-There are no secondary indexes yet: each method scans the pages of its scope.
+The only secondary indexes are the keyed lookups ([keyed-index.md](keyed-index.md)), which `findDuplicatePage` and
+`findDuplicatePages` use; every other method scans the pages of its scope.
 
 A read scope (`PageReadScope`) is `{ sourceId?, sourceIds?, live?, excludePrivate?, minTrust?, suppressFlagged? }`. A non-empty `sourceIds`
 wins over a non-empty `sourceId`; with neither, every source. `live: true` also hides deleted pages,
@@ -57,7 +58,7 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 | `brain.readBriefEntityPages(sourceId, slugs, policy, { min_trust, suppress_flagged })` | `[{ slug, title, type }]` for the live pages of the source at the slugs that the page policy (when not `null`) and the eligibility admit (a page with no stamped tier reads as `unknown`; an unknown tier name is refused) (the proactive brief's entity pages) | `readBriefEntityPages` |
 | `brain.readBriefMeetingPages(sourceIds, startFrom, startTo, policy, { minTrust, suppressFlagged })` | `[{ slug, source_id, start, attendees, account }]` for the live meeting pages of the sources whose frontmatter `start` text lies in `[startFrom, startTo]` and that the page policy (when not `null`; the member passes the remote read floor) and the eligibility admit; `start` and `account` read as `->>` text, `attendees` as `->` JSON, in store scan order (the SQL sets none) (the proactive brief's calendar) | `readBriefMeetingPages` |
 | `brain.readBriefEmailAliasPages(sourceId, emails, policy, { minTrust, suppressFlagged })` | `[{ alias_norm, slug, title, type }]`: one row per alias row of the source whose alias is among `emails` and whose live page the page policy and eligibility admit, in alias, then slug, then origin byte order (the SQL sets none) (the brief's counterparty match) | `readBriefEmailAliasPages` |
-| `brain.readBriefWorldFacts(factIds, policy, { minTrust, suppressFlagged })` | `[{ id, fact, trust_tier, write_origin }]` for each listed id, once, whose fact is active, `world`, not hidden by the fact policy (when not `null`), a deleted page or quarantine, and eligible, in id order (the brief's open loops) | `readBriefWorldFacts` |
+| `brain.readBriefWorldFacts(factIds, policy, { minTrust, suppressFlagged })` | `[{ id, fact, trust_tier, write_origin }]` for each listed id, once, whose fact is active, `world`, not hidden by the fact policy (when not `null`), a deleted page, quarantine or a `needs_rederive` mark, and eligible, in id order (the brief's open loops) | `readBriefWorldFacts` |
 | `brain.readBriefEditPage(sourceId, slug, maxBytes, policy, { minTrust, suppressFlagged })` | `{ id, compiled_truth, timeline, trust_tier, write_origin }` of the live page at the slug in the source that the page policy (when not `null`) and the eligibility admit, else `null`; `compiled_truth` is `null` when its bytes plus the timeline's pass `maxBytes` (the brief's page edit) | `readBriefEditPage` |
 | `brain.readBriefTimelineEntry(pageId, since, policy, { minTrust, suppressFlagged })` | `{ id, date, summary, detail, created_at }` of the page's newest entry recorded at or after `since` and dated on or after its UTC date, under the event-page policy (when not `null`) and the projection eligibility, by `created_at`, then date, then id, else `null`. `created_at` is ISO with microseconds (the member returns a `Date`); a `since` that is not ISO UTC is refused | `readBriefTimelineEntry` |
 | `brain.readBriefPageVersions(pageId, since, maxBytes, limit)` | `[{ id, compiled_truth, timeline, snapshot_at, is_deleted }]` of the page's newest `limit` revisions snapshotted at or after `since`, by id descending; `compiled_truth` is `null` past `maxBytes` or on a segmented snapshot. `snapshot_at` is ISO with microseconds (the member returns a `Date`). The member refuses a `limit` that is not a positive integer with a `RangeError` before the call, as the SQL builder does | `readBriefPageVersions` |
@@ -119,13 +120,16 @@ applies the two that read only the page row and `config`, and the other two neve
   days`. The restore days are `RESTORE_DAYS_SQL` (`src/core/generations/config.ts:59`, bounds at
   `:12`): the `generations.restore_days` config value when it is 1 to 3 ASCII digits naming 3 to
   365, else 30.
-- Atom retirement (`atomRetirementPurgeHold`, `src/core/persistence/atom-retirement-hold.ts:80-84`):
+- Atom retirement (`atomRetirementPurgeHold`, `src/core/persistence/atom-retirement-hold.ts:93-97`):
   the page is an `atom` stamped `retired_by: managed-reextract` (`:25`), `deleted_at > now - 30
   days` (`ATOM_RESTORE_HOLD_DAYS`, `:28`), and it is restorable by `atomRetirementsSql`
-  (`:41-69`). Restorable means: the atom is deleted and not imported (`imported_from` empty, `:33`);
-  it has an origin key, `slug:<source_slug>` or else `path:<source_path>` (`:31`); a `source_slug`
+  (`:41-83`). Restorable means: the atom is deleted and not imported (`imported_from` empty, `:33`);
+  it has an origin key, `slug:<source_slug>` or else `path:<source_path>`; a `source_slug`
   origin is a live page of the same source; no live non-imported atom of the same source and
-  origin has a different hash; and its hash is the hash of the origin's latest retirement
+  origin has a different hash, and no live or superseded `atom` generation that retired it has a
+  live successor of the same owner (`generation >= g.generation`) owning a live non-imported atom
+  bound to that same origin (`ledger_replaced_atoms`); and its hash is the hash of the origin's
+  latest retirement
   (`retired_at` text descending with NULL last, then id descending). A hash is `source_hash` with
   one leading `pending:` removed (`:30`). Because `managed-reextract` is also a derived stamp, the
   atom hold only matters once the restore days have passed and the 30 days have not.

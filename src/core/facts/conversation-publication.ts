@@ -79,6 +79,8 @@ import { ALLOWED_TYPES, pageTypesForAllowed, type AllowedType } from './conversa
 import { withWriteTrust } from '../persistence/context.ts';
 import { conversationDerivation } from '../persistence/derived-facts.ts';
 import { inheritRelinkedEntities } from './conversation-relink-carry.ts';
+import { ownerOf, sourceIdentity } from './conversation-owner-guard.ts';
+import { recordOwnerEntityChoice } from '../identity/owner-entity-record.ts';
 import { recordReextractMemo } from './conversation-memo.ts';
 import { tightenToStoredPage } from './visibility.ts';
 import { recordTaintEdges } from '../trust/taint.ts';
@@ -606,6 +608,13 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
     throw opError('storage_error', 'A conversation fact insert was lost; the page\'s prior facts were kept.',
       `Only ${inserted} of ${rows.length} fact rows of ${slug} in source ${sourceId} were inserted, so the replacement rolled back. Run the extraction for the page again; report this if it repeats.`);
   }
+  const subjects = rows.filter(row => row.entity_slug && !row.expired_at && (!row.valid_until || row.valid_until > new Date()) &&
+    !(AUDIT_ROW_SOURCES as readonly string[]).includes(row.source)).map(row => row.entity_slug);
+  if (subjects.length) {
+    const identity = await sourceIdentity(tx, sourceId);
+    const owner = ownerOf(identity, sourceId);
+    if (!identity.degraded && subjects.includes(owner.entity)) await recordOwnerEntityChoice(tx, sourceId, identity, owner.entity);
+  }
   return { inserted, ids, purged };
 }
 
@@ -815,13 +824,13 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * nothing, so a source whose owner is on another host is not reported failed.
  */
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[] }): Promise<ManagedConversationPublisher | null> {
+  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean }): Promise<ManagedConversationPublisher | null> {
   if (!await maintenanceCallerPreflight(engine, sourceId) || opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {
-    const authority = (await maintenancePreflight(engine, sourceId))!;
+    const authority = (await maintenancePreflight(engine, sourceId, undefined, { deadlineAtMs: opts.deadlineAtMs }))!;
     await assertConversationAdmissionHeadroom(engine, authority, await plannedAdmissions(engine, sourceId, opts));
-    return { authority, embedding: await resolveManagedFactsEmbedding(engine, config), index: await loadGenerationIndex(engine, authority) };
+    return { authority, embedding: opts.noEmbed ? null : await resolveManagedFactsEmbedding(engine, config), index: await loadGenerationIndex(engine, authority) };
   };
   return { engine, config, prepare, run: null, settled: new Map(), batch: [], bytes: 0 };
 }

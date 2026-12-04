@@ -39,6 +39,7 @@ use crate::chunks::{in_live_body, read_chunks, read_segment_view, segmented};
 use crate::env::iso;
 use crate::error::{INVALID_ARGUMENT, INVALID_STATE, REVISION_CONFLICT, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::keys;
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::{LinkBatchInput, LinkRecord, delete_link, in_links, out_links, put_link};
@@ -57,6 +58,7 @@ mod edge_filter;
 use edge_filter::edge_passes;
 pub use edge_filter::{DuringWindow, EdgeTemporalPolicy};
 pub(crate) mod link_temporal;
+mod manual_links;
 pub use link_temporal::{
     ApplyTemporalInput, ApplyTemporalResult, EdgeValidityCounts, EdgeValidityInput, EvidenceInput,
     InboundEdgeRow, KeysForOriginInput, KeysForPagesInput, KeysTouchingInput, ManualRelationship,
@@ -67,6 +69,7 @@ pub use link_temporal::{
     ReferrerTargetCountInput, ReferrerTargetCountRow, ReferrerTargetSourcesInput, ReferrerTypeRow,
     RelationshipEvidence, RelationshipKey, SearchVectorCounts, StaleKeysInput, StateWrite,
 };
+pub use manual_links::{ManualLinkRead, ManualLinkWrite};
 mod atom_backlog;
 pub use atom_backlog::{AtomBacklogQuery, ConnectorExclusion};
 mod projection_backlog;
@@ -334,7 +337,7 @@ impl<'a> Pages<'a> {
 
     /// `pageReadFilter(alias, scope, params, live)`.
     fn passes(&mut self, page: &PageRecord, scope: &GraphScope, live: bool) -> Result<bool> {
-        if !scope.source_ok(&page.source_id) {
+        if !scope.source_ok(&page.source_id) || page_marked(self.read, page.id)? {
             return Ok(false);
         }
         if let Some(policy) = &scope.exclude_private
@@ -452,7 +455,7 @@ fn touching(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord>> {
 }
 
 /// Every link in the store.
-fn all_links(read: &dyn KvRead) -> Result<Vec<LinkRecord>> {
+pub(crate) fn all_links(read: &dyn KvRead) -> Result<Vec<LinkRecord>> {
     let mut raw = Vec::new();
     scan_prefix(read, &[keys::LINK], false, &mut |_, v| {
         raw.push(v.to_vec());
@@ -1031,6 +1034,9 @@ impl Store {
         let mut pages = Pages::new(&*read);
         let mut counts: HashMap<Option<String>, u64> = HashMap::new();
         for link in all_links(&*read)? {
+            if link.touches_marked_page(&*read)? {
+                continue;
+            }
             let (Some(f), Some(t)) = (pages.get(link.from_page_id)?, pages.get(link.to_page_id)?)
             else {
                 continue;
@@ -1081,6 +1087,9 @@ impl Store {
         // An endpoint counts when it is live and, with scopeInbound, in scope; its link's origin
         // must then be absent or a live in-scope page (`liveOriginFilter`).
         let counts = |pages: &mut Pages, link: &LinkRecord, other: u64| -> Result<bool> {
+            if link.touches_marked_page(pages.read)? {
+                return Ok(false);
+            }
             let Some(end) = pages.get(other)? else {
                 return Ok(false);
             };
@@ -1115,7 +1124,10 @@ impl Store {
         };
         let mut candidates = Vec::new();
         for page in all_pages(&*read)? {
-            if page.deleted_at_us.is_some() || !scope.source_ok(&page.source_id) {
+            if page.deleted_at_us.is_some()
+                || !scope.source_ok(&page.source_id)
+                || page_marked(&*read, page.id)?
+            {
                 continue;
             }
             if let Some(policy) = &options.exclude_private
@@ -1171,7 +1183,11 @@ impl Store {
             };
             let mut from = HashSet::new();
             for link in in_links(&*read, page.id)? {
-                if link.from_page_id == page.id || !not_mentions(&link) || !ranks(&link) {
+                if link.from_page_id == page.id
+                    || !not_mentions(&link)
+                    || !ranks(&link)
+                    || link.touches_marked_page(&*read)?
+                {
                     continue;
                 }
                 if scope.scoped
@@ -1190,20 +1206,8 @@ impl Store {
     /// `hasSupersedeEdges()`: whether any link has `link_type = 'supersedes'`, on any page in
     /// any source (the SQL probe reads `links` alone).
     pub fn has_supersede_edges(&self) -> Result<bool> {
-        let read = self.read()?;
-        let mut found = false;
-        let mut failed = None;
-        scan_prefix(&*read, &[keys::LINK], false, &mut |_, v| {
-            match serde_json::from_slice::<LinkRecord>(v) {
-                Ok(link) => found = link.link_type == SUPERSEDES,
-                Err(e) => failed = Some(StoreError::from(e)),
-            }
-            !found && failed.is_none()
-        })?;
-        match failed {
-            Some(e) => Err(e),
-            None => Ok(found),
-        }
+        // The supersedes links have their own keyed entries (`keyed_index.rs`).
+        crate::keyed_index::has_supersedes(&*self.read()?)
     }
 
     /// `supersedingPageSlugs(ids, policy?)`: the distinct `[{ to_page_id, by_slug }]` rows of
@@ -1222,7 +1226,7 @@ impl Store {
                 continue;
             };
             for link in in_links(&*read, to.id)? {
-                if link.link_type != SUPERSEDES {
+                if link.link_type != SUPERSEDES || link.touches_marked_page(&*read)? {
                     continue;
                 }
                 let Some(from) = pages.readable(link.from_page_id, scope, scope.scoped)? else {
@@ -1255,11 +1259,14 @@ impl Store {
             return Ok(out);
         }
         for from_id in sources {
-            if out_links(&*read, from_id)?
-                .iter()
-                .any(|link| targets.contains(&link.to_page_id) && ranks(link))
-            {
-                out.push(from_id);
+            for link in out_links(&*read, from_id)? {
+                if targets.contains(&link.to_page_id)
+                    && ranks(&link)
+                    && !link.touches_marked_page(&*read)?
+                {
+                    out.push(from_id);
+                    break;
+                }
             }
         }
         Ok(out)
@@ -1280,7 +1287,10 @@ impl Store {
                 continue;
             }
             for link in out_links(&*read, from_id)? {
-                if !set.contains(&link.to_page_id) || !ranks(&link) {
+                if !set.contains(&link.to_page_id)
+                    || !ranks(&link)
+                    || link.touches_marked_page(&*read)?
+                {
                     continue;
                 }
                 let Some(to) = pages.get(link.to_page_id)? else {
@@ -1418,6 +1428,7 @@ impl Store {
                 };
                 if row.visited.contains(&next)
                     || !ranks(&link)
+                    || link.touches_marked_page(&*read)?
                     || (!options.include_mentions && !not_mentions(&link))
                     || link_types
                         .as_ref()
