@@ -114,6 +114,15 @@ describe('PGLite datastore kernel ownership', () => {
     expect(inspectLockHolder(dataDir).held).toBe(true);
     expect(peekLock(dataDir).held).toBe(true);
   });
+  test.each(['pid_ns', 'boot_id'])('holder inspection ignores a missing local PID with foreign %s', marker => {
+    const dataDir = join(temporary(), 'store'), dir = join(dataDir, '.gbrain-lock');
+    const pid = 99999999;
+    expect(isProcessAlive(pid)).toBe(false);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'lock'), JSON.stringify({ pid, [marker]: 'foreign', subcommand: 'serve' }));
+    expect(inspectLockHolder(dataDir)).toEqual({ held: true, pid, serve: true, subcommand: 'serve' });
+    expect(peekLock(dataDir)).toMatchObject({ held: true, pid, isServe: true });
+  });
   test.each(['live', 'corrupt', 'missing'])('refuses ambiguous %s legacy ownership instead of TTL reaping', async mode => {
     const dataDir = join(temporary(), 'store'), dir = join(dataDir, '.gbrain-lock');
     mkdirSync(dir, { recursive: true });

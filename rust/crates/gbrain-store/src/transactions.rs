@@ -46,7 +46,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,9 @@ struct State {
     /// absent). A rollback that must write sequences forward puts these back in the same base
     /// write, so it never releases the writer before the sequences are saved.
     undo: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// The transaction in the brain's record of writes in flight (`write_watch.rs`); released once the transaction has
+    /// committed or rolled back. Declared last, so a transaction dropped without an end releases it after its rollback.
+    in_flight: Option<crate::write_watch::WatchGuard>,
 }
 
 /// An open transaction. Shared by the bound [`Store`] and every reader it hands out.
@@ -143,6 +146,18 @@ pub struct Transaction {
     read_only: AtomicBool,
     /// Opened read-only, so it never wrote and its commit writes nothing.
     opened_read_only: bool,
+    /// The tag (`thread_tag`) of the thread running a statement, 0 when none runs: a read that
+    /// waits for statements to end (`Store::statement_turn`) does not wait for its own.
+    statement_thread: AtomicU64,
+}
+
+/// A number for the current thread, never 0 and never reused.
+fn thread_tag() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static TAG: u64 = NEXT.fetch_add(1, Ordering::SeqCst);
+    }
+    TAG.with(|tag| *tag)
 }
 
 /// A transaction whose handles all went away without a commit or a rollback rolls back the same
@@ -164,6 +179,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 thread_local! {
+    /// Test seam: runs on a reader's thread when `Store::statement_turn` finds a statement of the
+    /// transaction running on another thread, just before it waits for it.
+    pub(crate) static WAITING_FOR_STATEMENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
     /// Test seam: runs on the rolling-back thread right after the rollback releases the writer.
     static ROLLBACK_RELEASED_WRITER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
@@ -519,6 +538,14 @@ impl Transaction {
     /// Runs `f` as one statement of the transaction (see the module docs).
     pub(crate) fn statement<T>(&self, f: impl FnOnce(&mut dyn KvWrite) -> Result<T>) -> Result<T> {
         let _exclusive = lock(&self.exclusive);
+        struct Running<'a>(&'a AtomicU64);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::SeqCst);
+            }
+        }
+        self.statement_thread.store(thread_tag(), Ordering::SeqCst);
+        let _running = Running(&self.statement_thread);
         {
             let mut state = lock(&self.state);
             state.base()?;
@@ -552,6 +579,30 @@ impl Transaction {
 }
 
 impl Store {
+    /// On a transaction's store, waits until no statement of the transaction runs on another
+    /// thread and holds that turn until the guard drops: statements on one Postgres connection run
+    /// one at a time, so a read made of several reads (a vector search) never sees a sibling
+    /// statement's writes half made, or writes it then takes back. A read inside a statement on
+    /// the statement's own thread does not wait (it sees its own writes, as Postgres does).
+    /// `None` on a store with no transaction, whose reads are snapshots.
+    pub(crate) fn statement_turn(&self) -> Option<MutexGuard<'_, ()>> {
+        let tx = self.bound.as_ref()?;
+        if tx.statement_thread.load(Ordering::SeqCst) == thread_tag() {
+            return None;
+        }
+        #[cfg(test)]
+        match tx.exclusive.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(std::sync::TryLockError::Poisoned(held)) => return Some(held.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(seam) = WAITING_FOR_STATEMENT.with(|seam| seam.borrow_mut().take()) {
+                    seam();
+                }
+            }
+        }
+        Some(lock(&tx.exclusive))
+    }
+
     fn transaction(&self) -> Result<&Arc<Transaction>> {
         self.bound.as_ref().ok_or_else(|| {
             StoreError::new(INVALID_STATE, "this store is not bound to a transaction")
@@ -569,6 +620,8 @@ impl Store {
             ));
         }
         let base = self.kv.begin_write_exclusive()?;
+        // Noted before the transaction's clock starts, so the start it holds back is never later than the clock's.
+        let in_flight = Some(self.writes.begin(self.env.now_micros()));
         let tx = Arc::new(Transaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -578,11 +631,13 @@ impl Store {
                 counters: BTreeMap::new(),
                 allocated: BTreeMap::new(),
                 undo: BTreeMap::new(),
+                in_flight,
             }),
             exclusive: Mutex::new(()),
             kv: self.kv.clone(),
             read_only: AtomicBool::new(read_only),
             opened_read_only: read_only,
+            statement_thread: AtomicU64::new(0),
         });
         Ok(self.bound_to(tx))
     }
@@ -603,6 +658,13 @@ impl Store {
         self.bound
             .as_ref()
             .is_some_and(|tx| lock(&tx.state).base.is_some())
+    }
+
+    /// The depth of the innermost open savepoint: 0 outside every savepoint or transaction.
+    pub(crate) fn savepoint_depth(&self) -> u32 {
+        self.bound
+            .as_ref()
+            .map_or(0, |tx| lock(&tx.state).savepoints.len() as u32)
     }
 
     /// Opens a savepoint and returns its depth (1 for the first).
@@ -636,7 +698,9 @@ impl Store {
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         let layer = state.savepoints.pop().unwrap_or_default();
-        state.merge_down(layer)
+        state.merge_down(layer)?;
+        self.write_context.release_fences(depth);
+        Ok(())
     }
 
     /// Rolls back the innermost savepoint: its writes and page keys are dropped; the counters it
@@ -647,6 +711,7 @@ impl Store {
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         state.savepoints.pop();
+        self.write_context.roll_back_fences(depth);
         // The dropped writes take the vector generation back with them; the cached index was
         // built from them.
         self.vectors.clear();
@@ -671,9 +736,13 @@ impl Store {
         state.undo.clear();
         if tx.opened_read_only {
             drop(base);
+            state.in_flight = None;
             return tx.kv.version();
         }
-        let version = base.commit()?;
+        let committed = base.commit();
+        // The pages the transaction wrote are visible now (or it failed and wrote none).
+        state.in_flight = None;
+        let version = committed?;
         // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
         // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
         // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
@@ -691,6 +760,7 @@ impl Store {
             let mut state = lock(&tx.state);
             let open = state.base.is_some();
             let result = state.roll_back();
+            state.in_flight = None;
             if open {
                 self.vectors.clear();
             }

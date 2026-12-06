@@ -10,7 +10,7 @@
 # Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # other Postgres lane runs. The unit, serial and slow lanes unset
-# themselves from scripts/postgres-arm-weights.json.
+# themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts
@@ -107,6 +107,7 @@ test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
 test/conversation-owner-guard-gst3216.test.ts
+test/cycle-synthesize-reattach-batched-11044.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
 test/cycle/derived-write-through-commit.test.ts
@@ -142,6 +143,7 @@ test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
+test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/embed-once-per-content-version.serial.test.ts
@@ -165,6 +167,7 @@ test/engine-parity/config-ingest.test.ts
 test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
+test/engine-parity/duplicate-import.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/field-usage.test.ts
@@ -182,6 +185,7 @@ test/engine-parity/links.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
+test/engine-parity/page-twin.test.ts
 test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-write-readers.test.ts
@@ -250,6 +254,7 @@ test/facts-entity-moved-7602.test.ts
 test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
+test/facts-multi-fence-safety-11003.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-subject-infer-10895.test.ts
@@ -549,6 +554,7 @@ test/overwritten-edits-6712.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/owner-facts-review-gst3216.test.ts
+test/owner-identity-gst5200.test.ts
 test/owner-identity.test.ts
 test/owner-label-guard.test.ts
 test/owner-member-boundary.test.ts
@@ -815,6 +821,7 @@ test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
+test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
@@ -822,6 +829,7 @@ test/scripts/test-stress-postgres.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
 test/search-entity-facts-eligibility.test.ts
 test/search-keyword-evidence-label-gbra449.test.ts
+test/search-operator-meeting-quote.test.ts
 test/search-read-keyword-bound.test.ts
 test/search-remote-page-cap.test.ts
 test/search-transcript-quote-8384.test.ts
@@ -865,6 +873,7 @@ test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-null-path.test.ts
 test/source-retire-missing-checkout.test.ts
 test/source-row-diagnostics.test.ts
+test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts
@@ -978,6 +987,7 @@ test/transcripts-accept-fences-9427.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts
 test/trust-claim-chronicle-timeline-10176.test.ts
+test/trust-claim-synthesized-concepts-11067.test.ts
 test/trust-guarded-supersession.test.ts
 test/trust-held-removals.test.ts
 test/trust-keep-maintenance-reimport-8352.test.ts

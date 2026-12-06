@@ -207,7 +207,7 @@ fn page_entries(page: &PageRecord, out: &mut BTreeSet<Vec<u8>>) {
     if let Some(hash) = &page.content_hash {
         out.insert(hashed_entry(CONTENT_HASH, &[&page.source_id, hash], id));
     }
-    if let Some(fm_id) = crate::page_ops::fm_text(&page.frontmatter, "id") {
+    if let Some(fm_id) = page.frontmatter.field_text("id") {
         out.insert(hashed_entry(FRONTMATTER_ID, &[&page.source_id, &fm_id], id));
     }
 }
@@ -272,6 +272,8 @@ struct Touch {
 pub(crate) struct KeyedWriter<'a> {
     inner: &'a mut dyn KvWrite,
     touched: BTreeMap<Vec<u8>, Touch>,
+    /// Whether the statement wrote the vector generation.
+    vector_generation_written: bool,
 }
 
 impl<'a> KeyedWriter<'a> {
@@ -279,6 +281,7 @@ impl<'a> KeyedWriter<'a> {
         KeyedWriter {
             inner,
             touched: BTreeMap::new(),
+            vector_generation_written: false,
         }
     }
 
@@ -300,7 +303,28 @@ impl<'a> KeyedWriter<'a> {
 
     /// Ends the statement's index work: deletes the entries no record derives any more and puts
     /// the new ones. An entry one touched record dropped and another now derives stays as it is.
+    ///
+    /// The vector search keeps each chunk vector's chunk id in memory, rebuilt when the vector
+    /// generation moves (`vectors.rs`). Every member that changes the chunk at a place holding a
+    /// vector also writes or deletes that vector, which moves the generation; when a statement
+    /// changes a chunk id at such a place and does not, the generation moves here, so the search
+    /// never orders a tie by a chunk id the store no longer holds.
     pub(crate) fn flush(self) -> Result<()> {
+        if !self.vector_generation_written {
+            let mut moved = false;
+            for (key, touch) in &self.touched {
+                if let Some(Family::Chunk { page_id, index }) = family_of(key)
+                    && touch.before != touch.after
+                    && crate::embeddings::has_chunk_vector(&*self.inner, page_id, index)?
+                {
+                    moved = true;
+                    break;
+                }
+            }
+            if moved {
+                crate::embeddings::bump_generation(self.inner)?;
+            }
+        }
         let mut removed: BTreeSet<Vec<u8>> = BTreeSet::new();
         let mut added: BTreeSet<Vec<u8>> = BTreeSet::new();
         for touch in self.touched.values() {
@@ -336,11 +360,13 @@ impl KvRead for KeyedWriter<'_> {
 impl KvWrite for KeyedWriter<'_> {
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         self.track(key, Some(value))?;
+        self.vector_generation_written |= crate::embeddings::is_generation_key(key);
         self.inner.put(key, value)
     }
 
     fn delete(&mut self, key: &[u8]) -> Result<()> {
         self.track(key, None)?;
+        self.vector_generation_written |= crate::embeddings::is_generation_key(key);
         self.inner.delete(key)
     }
 
@@ -771,3 +797,6 @@ pub(crate) fn has_supersedes(read: &dyn KvRead) -> Result<bool> {
     }
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests;

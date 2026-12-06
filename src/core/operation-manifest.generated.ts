@@ -136,7 +136,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "verb": true,
     "annotations": {
       "title": "remember (memory write)",
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "cliHints": {
@@ -147,14 +147,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "memory-verbs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "entity",
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.",
+    "description": "Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.",
     "params": {
       "name": {
         "type": "string",
@@ -165,7 +165,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Or up to 50 names/codes at once: compact rows."
+        "description": "Up to 50 names/codes: compact rows."
+      },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full card & _meta."
       },
       "source_id": {
         "type": "string",
@@ -240,20 +244,23 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "forget",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Expire a remembered fact by its fact_id (never a page slug). Idempotent; the audit trail is kept.",
+    "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
     "params": {
       "request_id": {
         "type": "string",
         "description": "Reuse only to retry."
       },
+      "fact_id": {
+        "type": "string",
+        "description": "From remember/recall."
+      },
       "id": {
         "type": "string",
-        "required": true,
-        "description": "fact_id from remember or recall."
+        "description": "fact_id alias."
       },
       "reason": {
         "type": "string",
-        "description": "Audit note (default \"forgotten\")."
+        "description": "Audit note."
       },
       "semantic_review": {
         "type": "boolean",
@@ -560,7 +567,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "delete_page",
@@ -677,7 +684,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read).",
+        "description": "Narrow to these sources (omit for all).",
         "fullSurfaceOnly": true
       }
     },
@@ -732,7 +739,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "purge_deleted_pages",
@@ -881,7 +888,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "fetch",
@@ -1042,7 +1049,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "append_page",
@@ -1172,7 +1179,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "put-pages"
     },
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "begin_page_upload",
@@ -1319,7 +1326,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "abort_page_upload",
@@ -1461,7 +1468,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "query": {
         "type": "string",
         "required": true,
-        "description": "Exact tokens or names, e.g. 'acme-example series A'."
+        "description": "Exact tokens or names."
       },
       "limit": {
         "type": "number",
@@ -1497,14 +1504,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       },
       "types": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Page types, e.g. ['person']."
+        "description": "Page types."
       },
       "where": {
         "type": "object",
@@ -1526,7 +1533,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "page",
           "auto"
         ],
-        "description": "Default auto: whole conversations."
+        "description": "auto = whole chats."
       },
       "return_window": {
         "type": "number",
@@ -1568,6 +1575,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "lean (remote default) or full.",
         "fullSurfaceOnly": true
       },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full _meta."
+      },
       "min_trust": {
         "type": "string",
         "enum": [
@@ -1603,7 +1614,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "query": {
         "type": "string",
         "required": false,
-        "description": "Question or topic (required unless image)."
+        "description": "Question or topic (or image)."
       },
       "image": {
         "type": "string",
@@ -1628,7 +1639,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Page types, e.g. ['person']."
+        "description": "Page types."
       },
       "where": {
         "type": "object",
@@ -1650,7 +1661,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "page",
           "auto"
         ],
-        "description": "Default auto: whole conversations."
+        "description": "auto = whole chats."
       },
       "return_window": {
         "type": "number",
@@ -1743,7 +1754,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       },
       "cross_modal": {
         "type": "string",
@@ -1774,6 +1785,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "boolean",
         "description": "Relationship-graph arm (default on).",
         "fullSurfaceOnly": true
+      },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full _meta."
       },
       "min_trust": {
         "type": "string",
@@ -2256,7 +2271,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "links",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "remove_link",
@@ -2672,7 +2687,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       }
     },
     "scope": "read",
@@ -3057,7 +3072,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "memory",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "promote_guest_note",
@@ -3389,7 +3404,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "delete_skill",
@@ -3687,7 +3702,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "join_brain",
@@ -3753,7 +3768,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "leave_brain",
@@ -4578,12 +4593,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "correct",
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "area": "correct",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "policy_check",
@@ -5503,7 +5518,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "agent",
     "area": "jobs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_agent_job",
@@ -6011,7 +6026,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "takes_scorecard",
@@ -6208,7 +6223,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "takes_resolve",
@@ -6357,7 +6372,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "takes_remove",
@@ -6481,7 +6496,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "sources",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "sources_list",
@@ -6642,7 +6657,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "request_tools",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
+    "description": "Tools: {} lists catalog; {tools} schemas; {pack} opt-in pack; {surface} widens.",
     "area": "discovery",
     "agentCallable": true,
     "params": {
@@ -6651,7 +6666,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Tool names to fetch."
+        "description": "Tool names."
+      },
+      "pack": {
+        "type": "string",
+        "enum": [
+          "household",
+          "action-policy",
+          "skills"
+        ],
+        "description": "Opt-in pack."
       },
       "surface": {
         "type": "string",
@@ -6660,13 +6684,27 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "starter",
           "full"
         ],
-        "description": "stdio: this session only."
+        "description": "New surface."
+      },
+      "area": {
+        "type": "string",
+        "description": "Area.",
+        "fullSurfaceOnly": true
+      },
+      "detail": {
+        "type": "string",
+        "enum": [
+          "summary",
+          "full"
+        ],
+        "description": "Level.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",
     "mutating": true,
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_recent_salience",
@@ -6843,7 +6881,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "chronicle_day",
@@ -7059,7 +7097,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "ontology",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "ontology_dimensions",
@@ -7167,7 +7205,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "chronicle",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "volunteer_context",
@@ -7227,7 +7265,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       }
     },
     "cliHints": {
@@ -7267,7 +7305,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "entities",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "extraction_pending",
@@ -7406,7 +7444,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "entities",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "entity_identity_unlink",
@@ -7514,7 +7552,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "memory",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "recall",
@@ -7527,15 +7565,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ]
       }
     },
-    "description": "Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.",
+    "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
     "params": {
       "entity": {
         "type": "string",
-        "description": "Entity slug; its facts."
+        "description": "Entity slug."
       },
       "question": {
         "type": "string",
-        "description": "Rank facts by relevance to it."
+        "description": "Rank facts by relevance."
       },
       "query": {
         "type": "string",
@@ -7543,7 +7581,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "budget_tokens": {
         "type": "number",
-        "description": "Token budget; facts pack first."
+        "description": "Token budget (facts first)."
       },
       "budget_policy": {
         "type": "string",
@@ -7556,14 +7594,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
-        "description": "One readable source."
+        "description": "One source."
       },
       "source_ids": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read).",
+        "description": "Narrow to these sources (omit for all).",
         "fullSurfaceOnly": true
       },
       "since": {
@@ -7621,6 +7659,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Window 1-3.",
         "fullSurfaceOnly": true
       },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full _meta."
+      },
       "min_trust": {
         "type": "string",
         "enum": [
@@ -7662,15 +7704,26 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ]
       }
     },
-    "description": "Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.",
+    "description": "Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.",
     "params": {
       "entities": {
         "type": "string",
-        "description": "Comma-separated names or slugs (max 8)."
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Slugs/names as array or CSV (max 8)."
       },
       "budget_tokens": {
         "type": "number",
-        "description": "Token budget; cards pack first."
+        "description": "Token cap."
       },
       "since": {
         "type": "string",
@@ -7804,7 +7857,18 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "entities": {
         "type": "string",
-        "description": "Entities for thread events (max 8).",
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Entities for thread events (array or CSV, max 8).",
         "fullSurfaceOnly": true
       },
       "budget_tokens": {
@@ -8367,7 +8431,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       }
     },
     "cliHints": {
@@ -8882,7 +8946,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "admin",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "run_skillopt",
@@ -8975,7 +9039,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": false,
     "area": "admin",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "open_loops",
@@ -9702,12 +9766,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_pin",
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "area": "questions",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "questions_list",
@@ -9791,11 +9855,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_refresh",
-      "destructiveHint": true
+      "destructiveHint": false
     },
     "area": "questions",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "questions_unpin",
@@ -10040,7 +10104,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "annotations": {
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "cliHints": {
@@ -10049,6 +10113,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "onboarding",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   }
 ];
