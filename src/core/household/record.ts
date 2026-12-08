@@ -126,26 +126,58 @@ function luhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-/** True when a string holds a run shaped like a full card number (13 to 19 digits passing Luhn) or a long account number (10+ digits); a calendar date standing alone is not a run. */
-export function looksLikeAccountNumber(value: string): boolean {
-  for (const [run] of value.replace(/(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])/g, ' ').matchAll(/\d[\d -]{8,24}\d/g)) {
-    const digits = run.replace(/[ -]/g, '');
-    if (digits.length >= 13 && digits.length <= 19 && luhn(digits)) return true;
-    if (digits.length >= 10 && /^\d+$/.test(run)) return true;
+/** True when 13 to 19 digits start and run as a card network issues them: Visa, Mastercard, Amex, Discover, JCB, Diners or UnionPay. */
+function cardShaped(d: string): boolean {
+  const n = d.length, p2 = +d.slice(0, 2), p3 = +d.slice(0, 3), p4 = +d.slice(0, 4);
+  if (d[0] === '4') return n === 13 || n === 16 || n === 19;
+  if ((p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720)) return n === 16;
+  if (p2 === 34 || p2 === 37) return n === 15;
+  if (p4 === 6011 || (p3 >= 644 && p3 <= 649) || p2 === 65 || p2 === 62) return n >= 16;
+  if (p4 >= 3528 && p4 <= 3589) return n >= 16;
+  if (p2 === 36 || p2 === 38 || (p3 >= 300 && p3 <= 305)) return n >= 14;
+  return false;
+}
+
+/** A word that names an account or card number. */
+const ACCOUNT_WORD = String.raw`(?<![a-z])(?:account|acct|a\/c|iban|routing|aba|transit|chequing|checking|savings|bank|card)s?(?![a-z])`;
+const ACCOUNT_WORD_RE = new RegExp(ACCOUNT_WORD, 'i');
+/** That word directly before a number, with only labels between them: `acct #`, `Account no.:`, `routing number`, `card (Visa)`. */
+const ACCOUNT_LEAD_RE = new RegExp(ACCOUNT_WORD + String.raw`(?:[\s:#.()\-]|(?:no|nos|num|number|numbers|id|ending|in|is)(?![a-z]))*$`, 'i');
+
+/**
+ * True when a string holds a full card number (13 to 19 digits with a card network's prefix and length that pass Luhn)
+ * or a long account number (10+ digits) that an account word names: directly after `account`, `acct`, `routing`,
+ * `iban`, `bank`, `card` and the like, or anywhere in a value whose `label` (its field name) is such a word.
+ * Order, tracking, invoice and article numbers stand without such a word and pass; a calendar date is never a run.
+ */
+export function looksLikeAccountNumber(value: string, label = ''): boolean {
+  const labelled = ACCOUNT_WORD_RE.test(label);
+  const text = value.replace(/(?<![\d-])\d{4}-\d{2}-\d{2}(?![\d-])/g, date => ' '.repeat(date.length));
+  for (const match of text.matchAll(/\d[\d -]{8,24}\d/g)) {
+    const digits = match[0].replace(/[ -]/g, '');
+    if (digits.length >= 13 && digits.length <= 19 && cardShaped(digits) && luhn(digits)) return true;
+    if (digits.length < 10) continue;
+    const line = text.slice(0, match.index).split('\n').pop()!;
+    if (labelled || ACCOUNT_LEAD_RE.test(line)) return true;
   }
   return false;
 }
 
+/** A key made of a long number (a card or account number used as a name) under the strict rule: any 10+ digit run. */
+function numberShapedKey(key: string): boolean {
+  return /\d[\d -]{8,24}\d/.test(key) && key.replace(/[^\d]/g, '').length >= 10;
+}
+
 /** Every field (dotted path) of `value` whose key or text is shaped like an account or card number. Neither the values nor a number-shaped key is returned. */
-export function accountNumberFields(value: unknown, path = ''): string[] {
-  if (typeof value === 'string') return looksLikeAccountNumber(value) ? [path || 'value'] : [];
-  if (typeof value === 'number') return looksLikeAccountNumber(String(value)) ? [path || 'value'] : [];
-  if (Array.isArray(value)) return value.flatMap((v, i) => accountNumberFields(v, `${path}[${i}]`));
+export function accountNumberFields(value: unknown, path = '', label = ''): string[] {
+  if (typeof value === 'string') return looksLikeAccountNumber(value, label) ? [path || 'value'] : [];
+  if (typeof value === 'number') return looksLikeAccountNumber(String(value), label) ? [path || 'value'] : [];
+  if (Array.isArray(value)) return value.flatMap((v, i) => accountNumberFields(v, `${path}[${i}]`, label));
   if (!value || typeof value !== 'object' || value instanceof Date) return [];
   return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) => {
-    if (looksLikeAccountNumber(k)) return [path ? `${path}.<number-shaped key>` : '<number-shaped key>'];
+    if (numberShapedKey(k)) return [path ? `${path}.<number-shaped key>` : '<number-shaped key>'];
     const at = path ? `${path}.${k}` : k;
-    return ACCOUNT_KEY_RE.test(k) ? [at] : accountNumberFields(v, at);
+    return ACCOUNT_KEY_RE.test(k) ? [at] : accountNumberFields(v, at, k);
   });
 }
 

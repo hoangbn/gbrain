@@ -256,5 +256,9 @@ A field, the body or the timeline of a household record looked like a full accou
 write: the household tools, `put_page`, `edit_page` or sync), so nothing was saved and the value is not repeated back.
 Leave the number out (the last four digits in a title are fine) and keep it in your bank or password manager.
 A frontmatter key shaped like a number counts too, and its name is not repeated back either. Calendar dates and date
-ranges (`2026-12-03 - 2027-01-03`) are never read as numbers. Keys named `account`, `acct`, `iban` or `routing`
+ranges (`2026-12-03 - 2027-01-03`) are never read as numbers. A card number is 13 to 19 digits with a card network's
+prefix and length that pass the Luhn check. A long account number is 10 or more digits that an account word names:
+directly after `account`, `acct`, `routing`, `iban`, `transit`, `chequing`, `savings`, `bank` or `card` (labels such
+as `no.`, `#` or `number` may sit between them), or anywhere in a field whose name holds such a word
+(`bank_account`). Order, tracking, invoice and article numbers without such a word are kept. Keys named `account`, `acct`, `iban` or `routing`
 count on their own; a plain `bank` or `card` key only counts when it names the number (`card_number`, `bank_no`).

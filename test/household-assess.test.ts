@@ -68,6 +68,20 @@ describe('record validation', () => {
     expect(looksLikeAccountNumber('Card 4111-1111-2026-12-04 on file')).toBe(true);
   });
 
+  test('order, tracking and article numbers are not account numbers unless an account word names them', () => {
+    // Checksum-valid order numbers that no card network issues.
+    expect(looksLikeAccountNumber('Walmart order 600000123456786 delivered')).toBe(false);
+    expect(looksLikeAccountNumber('[[household/purchases/amazon-702-1234567-1234561|Amazon order]]')).toBe(false);
+    expect(looksLikeAccountNumber('See the [FAQ](https://support.example.com/hc/en-us/articles/360014046058-Dividers).')).toBe(false);
+    expect(looksLikeAccountNumber('UPS tracking 1234567890123')).toBe(false);
+    expect(looksLikeAccountNumber('Paid by card. Order 600000123456786')).toBe(false);
+    // An account word directly before the number, or as the field name, still refuses.
+    for (const text of ['Account no.: 1234567890', 'chequing #00123456789', 'Bank account (savings) 9876543210', 'routing number 0210000210'])
+      expect(looksLikeAccountNumber(text)).toBe(true);
+    expect(accountNumberFields({ bank_account: 1234567890, order_number: 600000123456786 })).toEqual(['bank_account']);
+    expect(accountNumberFields({ payment: { card: ['1234567890123'] } })).toEqual(['payment.card[0]']);
+  });
+
   test('a record with a bad field reports an issue at read time instead of throwing', () => {
     const read = readHouseholdRecord({ slug: 'household/x', source_id: 'default', frontmatter: { type: 'household', household_schema: 1, kind: 'bill', due: 'soon' } });
     expect(read.record).toBeNull();
