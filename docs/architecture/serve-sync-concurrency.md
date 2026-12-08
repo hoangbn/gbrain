@@ -55,6 +55,16 @@ Datastore ownership and the `gbrain-sync:*` source lease are separate. The
 native lock prevents a second PGLite owner; source leases coordinate sync work.
 Neither lease expiry nor PID metadata authorizes filesystem ownership takeover.
 
+## Runtime settings
+
+`config get` and `config set` for `embedding_disabled`,
+`facts.extraction_enabled` and `auto_chronicle` also delegate before opening
+PGLite. They require the selected brain's trusted local CLI registration.
+The owner reads its database, preserves the embedding file mirror and updates
+its cached embedding flag. Mounted owners leave the host mirror unchanged.
+Other config keys retain their existing routes. An older owner must be upgraded
+and restarted before it can handle these administration operations.
+
 ## If the serve dies mid-sync
 
 The kernel releases its native lock when the process dies. A successor must

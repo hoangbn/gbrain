@@ -3,6 +3,8 @@
 [Subsystem index](../KEY_FILES.md). Read only the entries relevant to your change.
 Current behavior and load-bearing invariants; history belongs in Git and CHANGELOG.
 The page operations that submit through this layer are in [Core Services (2/3)](core-services-2.md).
+
+- `src/core/persistence/{admin-contract,administration}.ts` declares and handles local owner administration. `runtime_config_get` and `runtime_config_set` require a verified trusted `local_cli`, accept only the shared runtime-switch keys and reject extra parameters. They use the resident engine and config through `runtime-settings.ts`; they are not public MCP operations. Tests: `test/persistence-sync-stdio-owner.test.ts`.
 Connector ingestion, item holds, checkpoint validation and the single-write fast path (`switches.ts`) continue in [Core Persistence (continued)](core-persistence-continued.md).
 Managed facts extraction (withdrawn-candidate skip and recovery, conversation facts batches, the unmanaged derived index) is in [Core Persistence (managed facts)](core-persistence-facts.md).
 

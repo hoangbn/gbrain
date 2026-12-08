@@ -60,7 +60,8 @@ describe('the PGLite lock is unchanged', () => {
       acquireLock: '5593139abceff65a',
       acquireKernelLockOnly: '032f1bcef451a37c',
       releaseLock: 'ba777d1371424ba4',
-      inspectHolderMetadata: '300b297dba3a8d26',
+      // The carried namespace and boot check applies when the kernel probe is inconclusive.
+      inspectHolderMetadata: 'c4c88abe3ecc16ea',
       inspectLockHolder: 'ad79eda60c28558f',
       peekLock: 'c394ab2cf16269db',
       registerPgliteReopen: 'b44dfcd149a2ed2d',

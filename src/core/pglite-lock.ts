@@ -250,11 +250,12 @@ function inspectHolderMetadata(dataDir: string | undefined): { holder: LockHolde
   const pid = typeof metadata?.pid === 'number' ? metadata.pid : undefined;
   if (kernelHeld === false) return { holder: { held: false, ...(pid !== undefined ? { pid } : {}) }, metadata };
   if (!metadata) return { holder: { held: true }, metadata };
-  if (kernelHeld === true) {
-    return { holder: { held: true, pid, serve: isServeCommand(metadata),
-      subcommand: typeof metadata.subcommand === 'string' ? metadata.subcommand : undefined }, metadata };
+  if (kernelHeld === null && pid !== undefined) {
+    // The local PID table cannot disprove a holder recorded in another namespace or boot.
+    const localPid = (!metadata.pid_ns || metadata.pid_ns === readPidNs())
+      && (!metadata.boot_id || metadata.boot_id === readBootId());
+    if (localPid && !isProcessAlive(pid)) return { holder: { held: false, pid }, metadata };
   }
-  if (pid !== undefined && !isProcessAlive(pid)) return { holder: { held: false, pid }, metadata };
   return { holder: { held: true, pid, serve: isServeCommand(metadata),
     subcommand: typeof metadata.subcommand === 'string' ? metadata.subcommand : undefined }, metadata };
 }
