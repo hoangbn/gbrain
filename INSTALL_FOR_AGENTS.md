@@ -107,6 +107,8 @@ Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
 
 Downstream input cost only (embeddings, reranking, expansion, and synthesis are separate; semantic caching is off).
 
+**Opt-in usage telemetry (if unanswered):** When `init` or `setup` emits the `telemetry` decision in `first_run_decisions`, ask the 2-step question once in the install reply without blocking memory setup—Step 1 discloses what is sent and offers `A) Help gbrain get better! (recommended)` (`gbrain telemetry community`) or `B) No thanks`; if B, ask Step 2 (`Anonymous mode sends the same usage with no install ID.`) offering `A) Sure, anonymous is fine` (`gbrain telemetry anonymous`) or `B) No thanks, fully off` (`gbrain telemetry off`). Never pick a tier for the user; `--yes`, `--json`, and unattended runs leave it off ([telemetry](docs/guides/telemetry.md)).
+
 ## Step 4: Import and Index
 
 Relay `setup_history` if `setup` prints it ([setup history import](docs/guides/conversation-archive.md#setup-history-import)). Import existing notes with `gbrain import ~/brain/ --no-embed` and test `gbrain search "<phrase>" --json` (run `gbrain embed --stale` only after enabling embeddings). Retrieve through gbrain ([brain-first](skills/conventions/brain-first.md#which-gbrain-call-for-which-lookup)):
@@ -124,7 +126,7 @@ instead of the CLI (one connection, no per-call startup).
 | Answer a question, search a topic | `gbrain query "<question>" [--types '["meeting"]'] [--since 30d]` | `query` |
 | Pages with these words | `gbrain search "<words>" [--match keyword] [--source S]` | `search` |
 | Read a known page | `gbrain get <slug>` | `get_page` |
-| Read only the part a search hit points at | `gbrain get <slug> --around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
+| Read only the part a search hit points at | `gbrain get '<slug>#line=42'` (or `#line=42-80`), `--around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
 | What the brain knows about a person or company | `gbrain entity <slug>`, then `gbrain recall "<topic>" --json` | `entity`, `recall` |
 | Where notes disagree about an entity, or its dated history | `gbrain conflicts <slug>`, `gbrain entity-timeline <slug>` | `find_conflicts`, `entity_timeline` |
 | Links, dated events, every page of a type | `gbrain backlinks <slug>`, `gbrain timeline <slug>`, `gbrain list --type T` | `get_backlinks`, `get_timeline`, `list_pages` |

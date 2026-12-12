@@ -395,8 +395,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "section": {
         "type": "string",
-        "description": "Only the section under this heading (case-insensitive, first match), with its heading_path.",
-        "fullSurfaceOnly": true
+        "description": "Heading section (first match), with heading_path and edit_target."
       },
       "grep": {
         "type": "string",
@@ -406,7 +405,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "context": {
         "type": "number",
         "appliesWith": "grep",
-        "description": "Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).",
+        "description": "Applies only with grep (rejected on CLI/direct calls; ignored over MCP without grep): paragraphs of context either side (default 1, max 5).",
         "fullSurfaceOnly": true
       },
       "include_deleted": {
@@ -526,6 +525,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "boolean",
         "required": false,
         "description": "No Timeline in content: delete its entries.",
+        "fullSurfaceOnly": true
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
         "fullSurfaceOnly": true
       },
       "wait_ms": {
@@ -982,7 +986,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "the diff is the caller's own authorized view of the page it just edited (the get_page boundary), secret-redacted when created because the receipt retains it"
     },
-    "description": "Change part of a page: prefer this over put_page for small changes. expected_revision: from get_page include_content:true. Each old_text must match exactly once (in `within` if set); applied in order, all or none. Stale revision: revision_conflict.",
+    "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
     "params": {
       "slug": {
         "type": "string",
@@ -992,12 +996,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "expected_revision": {
         "type": "string",
         "required": true,
-        "description": "From get_page include_content:true."
+        "description": "From get_page."
       },
       "edits": {
         "type": "array",
-        "required": true,
-        "description": "1-50 replacements.",
+        "description": "1-50 replacements (or use section).",
         "items": {
           "type": "object",
           "properties": {
@@ -1010,7 +1013,46 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
               "type": "string",
               "required": true,
               "description": "Replacement; empty deletes."
+            },
+            "expect_matches": {
+              "type": "integer",
+              "fullSurfaceOnly": true,
+              "description": "Expected non-overlapping match count (1-100, default 1); replaces all if exact."
             }
+          }
+        }
+      },
+      "section": {
+        "type": "object",
+        "description": "Heading section edit (not with edits).",
+        "properties": {
+          "heading": {
+            "type": "string",
+            "required": true,
+            "description": "Heading text."
+          },
+          "mode": {
+            "type": "string",
+            "required": true,
+            "enum": [
+              "replace",
+              "append",
+              "prepend"
+            ],
+            "description": "Edit mode."
+          },
+          "content": {
+            "type": "string",
+            "required": true,
+            "description": "Markdown body."
+          },
+          "occurrence": {
+            "type": "integer",
+            "description": "1-based index."
+          },
+          "create_if_missing": {
+            "type": "boolean",
+            "description": "Append if missing."
           }
         }
       },
@@ -1043,11 +1085,22 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Why this change, one line (max 500 chars); kept in page history.",
         "fullSurfaceOnly": true
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
     "scope": "write",
     "area": "pages",
+    "cliHints": {
+      "name": "edit",
+      "positional": [
+        "slug"
+      ]
+    },
     "effect": "brain",
     "destructive": false
   },
@@ -1104,6 +1157,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "wait_ms": {
         "type": "number",
         "description": "Commit wait ms (0-30000, default 5000)."
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
@@ -1150,6 +1208,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
               "type": "boolean",
               "description": "Content without a Timeline section deletes its dated entries."
             },
+            "refuse_lowering": {
+              "type": "boolean",
+              "description": "Refuse with trust_lowering_refused if this write would lower the page's trust tier (for example overwriting a user_confirmed or operator_curated page); nothing is written.",
+              "fullSurfaceOnly": true
+            },
             "reason": {
               "type": "string",
               "description": "Why this change, one line (max 500 chars); kept in page history.",
@@ -1166,6 +1229,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "source_id": {
         "type": "string",
         "description": "Write source."
+      },
+      "refuse_lowering": {
+        "type": "boolean",
+        "description": "Default refuse_lowering for pages in this batch that omit it.",
+        "fullSurfaceOnly": true
       },
       "wait_ms": {
         "type": "number",
@@ -4729,6 +4797,9 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "agentCallable": true,
     "outputRedaction": "no_stored_text",
+    "cliHints": {
+      "name": "capabilities"
+    },
     "annotations": {
       "title": "capabilities (what this connection can call)",
       "readOnlyHint": true
@@ -5178,7 +5249,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Submit a background job. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source. Other kinds require local CLI or a dedicated operation.",
+    "description": "Submit a background job. Non-idempotent — before retrying after an ambiguous error, inspect list_jobs first. Remote callers may submit sync, import, lint or lint-fix for their authenticated filesystem source (queue is clamped to \"default\" and priority to non-urgent 10). Other kinds require local CLI or a dedicated operation.",
     "params": {
       "name": {
         "type": "string",
@@ -5191,11 +5262,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "queue": {
         "type": "string",
-        "description": "Queue name (default: \"default\")"
+        "description": "Queue name (default: \"default\"; clamped to \"default\" for remote callers)"
       },
       "priority": {
         "type": "number",
-        "description": "Priority (0 = highest, default: 0)"
+        "description": "Priority (0 = highest, default: 0; clamped to 10 for remote callers so host priority-0 maintenance is never preempted)"
       },
       "max_attempts": {
         "type": "number",
@@ -7573,7 +7644,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "question": {
         "type": "string",
-        "description": "Rank facts by relevance."
+        "description": "Rank facts and search pages (prose)."
       },
       "query": {
         "type": "string",
@@ -8520,6 +8591,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callers",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8554,6 +8626,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callees",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8584,6 +8657,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_def",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8614,6 +8688,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_refs",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8652,6 +8727,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_blast",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8690,6 +8766,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_flow",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false

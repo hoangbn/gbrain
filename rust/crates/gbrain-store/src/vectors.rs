@@ -1639,6 +1639,20 @@ mod tests {
         pub(super) static WALK_RETAINED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     }
 
+    /// `HELPERS_IN_USE` is a process-global budget and cargo runs this crate's unit tests on
+    /// parallel threads, so a test that asserts on the counter reads every other test's helpers
+    /// too. Every test that can take helpers holds this lock first, so the counter is quiescent
+    /// while it is asserted.
+    static HELPER_TAKERS: Mutex<()> = Mutex::new(());
+
+    /// Takes [`HELPER_TAKERS`], serializing this test against every other test that can hold a
+    /// [`Helpers`] guard.
+    fn lock_helper_takers() -> std::sync::MutexGuard<'static, ()> {
+        HELPER_TAKERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Records what the window walk holds after a vector, for the retention tests: the pages it
     /// keeps a candidate for, each with one chunk record. The walk holds no page record and no other
     /// chunk record; its fixed-size entry per page read (factor and generation) is not counted.
@@ -2836,6 +2850,9 @@ mod tests {
     /// `tied_walk`, from an index whose chunk ids a walk already read (`warm`) or not (the first
     /// walk after a rebuild, which reads each chunk vector's id).
     fn tied_walk_from(pages: usize, per_page: usize, warm: bool) -> (Vec<String>, usize, usize) {
+        // A tie of `PARALLEL_MIN_VECTORS` chunks or more takes helpers, so no parallel test may
+        // assert on the helper budget while this walk runs.
+        let _helpers = lock_helper_takers();
         let s = store();
         for i in 0..pages {
             page(
@@ -3149,8 +3166,11 @@ mod tests {
         vec![angle.cos(), angle.sin(), 0.0, 0.0]
     }
 
-    /// Every path's rows as names, after checking that the three paths agree.
+    /// Every path's rows as names, after checking that the three paths agree. A crowd above
+    /// `PARALLEL_MIN_VECTORS` takes helpers on every path, so this holds the helper lock: no
+    /// parallel test may assert on the helper budget while these searches run.
     fn window_names(s: &Store, query: &[f64], o: Value) -> Vec<String> {
+        let _helpers = lock_helper_takers();
         let o = opts(o);
         let [default, walk, full] = all_paths(s, query, &o);
         assert_eq!(default, full, "{o:?}");
@@ -3359,6 +3379,8 @@ mod tests {
 
     #[test]
     fn distances_split_across_threads_equal_the_serial_distances() {
+        // The final assert reads the helper budget, so no parallel test may hold helpers.
+        let _helpers = lock_helper_takers();
         let mut rng = 0x1234_5678_u64;
         let mut next = || {
             rng ^= rng << 13;
@@ -3627,12 +3649,16 @@ mod tests {
     /// Runs a vector search on `bound` from another thread while a statement on this thread has
     /// deleted `near`'s chunk, and ends the statement with `end` only once the search is waiting
     /// for it (the `WAITING_FOR_STATEMENT` seam: the search found the statement running).
-    /// Returns the search's rows and the statement's result (`Err` when it panicked).
+    /// Returns the search's rows (or its error code) and the statement's result (`Err` when it
+    /// panicked).
     fn search_during_statement(
         bound: &Arc<Store>,
         near: u64,
         end: fn() -> Result<()>,
-    ) -> (Vec<String>, std::thread::Result<Result<()>>) {
+    ) -> (
+        std::result::Result<Vec<String>, String>,
+        std::thread::Result<Result<()>>,
+    ) {
         let (waiting_tx, waiting) = std::sync::mpsc::channel::<()>();
         let (started_tx, started) = std::sync::mpsc::channel::<()>();
         let reader = {
@@ -3642,7 +3668,10 @@ mod tests {
                 crate::transactions::WAITING_FOR_STATEMENT.with(|seam| {
                     *seam.borrow_mut() = Some(Box::new(move || waiting_tx.send(()).unwrap()));
                 });
-                near_first(&bound)
+                bound
+                    .search_vector(&q(&axis(0, 4)), &opts(json!({"limit": 1})))
+                    .map(|rows| names(&rows))
+                    .map_err(|e| e.code.to_string())
             })
         };
         let statement = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3678,43 +3707,44 @@ mod tests {
             ))
         });
         assert!(statement.unwrap().is_err());
-        assert_eq!(during, ["near#0 1.0000"]);
+        assert_eq!(during, Ok(vec!["near#0 1.0000".to_string()]));
         bound.rollback_transaction().unwrap();
     }
 
-    /// A statement that panics on a shared transaction leaves nothing of itself behind: a plain
-    /// read after it, and a vector search that waited for it, see the transaction as it was before
-    /// the statement, and the vector cache keeps no index built from the statement's writes.
+    /// A statement that panics on a shared transaction leaves the transaction rollback-only: a
+    /// vector search that waited for it and a plain read after it are refused, never answered from
+    /// the statement's half-made writes; only a rollback ends it, and that keeps nothing.
     #[test]
-    #[ignore = "Rust transaction poisons after a statement panic"]
     fn a_statement_that_panics_leaves_no_writes_for_later_reads() {
-        let (_s, bound, near) = shared_transaction();
+        let (s, bound, near) = shared_transaction();
         assert_eq!(near_first(&bound), ["near#0 1.0000"]);
         let (during, statement) =
             search_during_statement(&bound, near, || panic!("a member panics mid-statement"));
         assert!(statement.is_err(), "the statement panicked");
-        // A plain read on the same transaction still holds the chunk the statement deleted, and
-        // the search that waited for the statement still finds it.
-        let read_after = bound.read().unwrap().get(&keys::chunk(near, 0)).unwrap();
+        let read_after = bound
+            .read()
+            .and_then(|read| read.get(&keys::chunk(near, 0)))
+            .map(|chunk| chunk.is_some())
+            .map_err(|e| e.code.to_string());
+        let invalid = crate::error::INVALID_STATE.to_string();
         assert_eq!(
-            (read_after.is_some(), during),
-            (true, vec!["near#0 1.0000".to_string()]),
-            "(a plain read after the panic sees the chunk, the waiting search's rows)"
+            (during.err(), read_after.err()),
+            (Some(invalid.clone()), Some(invalid)),
+            "(the waiting search's error, a plain read's error after the panic)"
         );
-        // The cache holds no index built from the failed statement's writes.
-        let cached = bound.vectors.slot.lock().unwrap().clone();
-        if let Some(index) = cached {
-            let read = bound.read().unwrap();
-            let ids = index.chunk_ids(&*read).unwrap();
-            assert!(
-                ids.iter().all(Option::is_some),
-                "a cached chunk id is missing"
-            );
-        }
-        assert_eq!(near_first(&bound), ["near#0 1.0000"]);
-        // The transaction stays usable.
-        bound.set_config("after_panic", "1").unwrap();
-        bound.commit_transaction().unwrap();
+        assert_eq!(
+            bound.commit_transaction().map_err(|e| e.code.to_string()),
+            Err(crate::error::INVALID_STATE.to_string())
+        );
+        bound.rollback_transaction().unwrap();
+        assert_eq!(near_first(&s), ["near#0 1.0000"]);
+        assert!(
+            s.read()
+                .unwrap()
+                .get(&keys::chunk(near, 0))
+                .unwrap()
+                .is_some()
+        );
     }
 
     mod differential {

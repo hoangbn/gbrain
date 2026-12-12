@@ -20,6 +20,7 @@ import { writerOnboardingPreflight } from './onboarding.ts';
 import { assertWriterAdminUnlocked, readWriterAdminLock, setWriterAdminLock } from './admin-lock.ts';
 import { listBlockingEffects } from './blocking-effects.ts';
 import { listWriterVersions } from './writer-versions.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 
@@ -161,6 +162,14 @@ function optionalPositiveInt(value: unknown, flag: string): number | undefined {
   return value;
 }
 
+async function runReconciliationAdministration(engine: BrainEngine, operation: PersistenceAdminOperation, params: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+  if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
+  if (operation === 'writer_reconcile_apply') return (await import('./reconcile.ts')).runReconcileApply(engine, params);
+  if (operation === 'writer_reconcile_audit') return (await import('./reconcile-audit.ts')).runReconcileAudit(engine, params);
+  if (operation === 'writer_reconcile_backups') return (await import('./reconcile.ts')).runReconcileBackups(engine, params);
+  return undefined;
+}
+
 export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
   params: Record<string, unknown>, config?: GBrainConfig, embeddingRetryPolicy: 'owner' | 'mounted_database' = 'owner'): Promise<Record<string, unknown>> {
   if (operation === 'runtime_config_get' || operation === 'runtime_config_set') {
@@ -174,10 +183,8 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     if (typeof params.value !== 'string') throw invalid('A string setting value is required.', 'Pass the value after the key on gbrain config set.');
     return { messages: await writeRuntimeSetting(engine, params.key, params.value, hostPlane, config) };
   }
-  if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
-  if (operation === 'writer_reconcile_apply') return (await import('./reconcile.ts')).runReconcileApply(engine, params);
-  if (operation === 'writer_reconcile_audit') return (await import('./reconcile-audit.ts')).runReconcileAudit(engine, params);
-  if (operation === 'writer_reconcile_backups') return (await import('./reconcile.ts')).runReconcileBackups(engine, params);
+  const reconciliation = await runReconciliationAdministration(engine, operation, params);
+  if (reconciliation !== undefined) return reconciliation;
   if (operation === 'company_brain_preview' || operation === 'company_brain_connect' || operation === 'company_brain_resume') {
     const writer = currentVerifiedLocalWriter();
     if (!writer || writer.remote || writer.principal.kind !== 'local_cli') throw trustedCliRequired('Company source administration requires an authenticated local CLI registration.');
@@ -299,6 +306,10 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     const options = await (await import('../source-default-search.ts')).withDefaultSearchChoice(engine, params.options as import('../sources-ops.ts').AddSourceOpts);
     if (options.requestId !== params.request_id || !isWriteRequestId(params.request_id)) throw invalid('Source add request identity must match its options.',
       'Send one UUID as both params.request_id and options.requestId; gbrain sources add sets both from one request id, so run the add through it.');
+    if (options.publishedWorks) {
+      const pre = await (await import('../published-works/source-add.ts')).preflightPublishedWorksAdd(engine, options.id, options.publishedWorks, { dryRun: params.dry_run === true });
+      options.publishedWorks = { ...options.publishedWorks, feeds: pre.feeds };
+    }
     return runManagedSourceLifecycle(engine, { ...managedSourceAddInput(options), dryRun: params.dry_run === true });
   }
   if(operation==='source_lifecycle') {
@@ -326,6 +337,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     return { ...await readTerminalFailures(engine, writerFailuresQuery(sourceId, params)) };
   }
   if (operation === 'writer_status') {
+    requireLegacyPart5Sql(engine, 'listWriterVersions');
     keys(params, ['source_id', 'probe']);
     bool(params, 'probe');
     const adminState = await writerAdminState(engine);

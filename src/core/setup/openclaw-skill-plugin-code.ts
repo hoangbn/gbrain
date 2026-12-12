@@ -13,7 +13,8 @@ import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 17;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 18; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=18 adds skill-activated.json activation observer & @gskills/core stale causes on top of v17 async reload
+export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
 export const OPENCLAW_ROUTER_TIMEOUT_DEFAULT_MS = 2000;
@@ -43,6 +44,9 @@ const IMMEDIATE_CAUSES = new Set(['missing_index', 'incompatible_index']);
 const STALE_CAUSE_MAP = {
   source_changed: 'file_mtime_changed',
   gbrain_version_changed: 'version_mismatch',
+  bundled_content_changed: 'bundled_content_changed',
+  picker_prompt_changed: 'picker_prompt_changed',
+  tokenizer_changed: 'tokenizer_changed',
   vectors_changed: 'vectors_changed',
   audiences_missing: 'audiences_missing',
   publishing: 'index_publishing',
@@ -226,6 +230,13 @@ parentPort.on('message', async (m) => {
     else ack();
     return;
   }
+  if (m.type === 'activated') {
+    const ack = () => { try { parentPort.postMessage({ type: 'committed', id: m.id }); } catch { /* closing */ } };
+    if (loaded.lib && typeof loaded.lib.noteActivated === 'function' && Array.isArray(m.names) && m.names.length > 0)
+      Promise.resolve().then(async () => { for (const n of m.names) if (typeof n === 'string' && n) await loaded.lib.noteActivated(home, n, 'openclaw'); }).catch(() => {}).finally(ack);
+    else ack();
+    return;
+  }
   if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs, m.cause || 'unknown'); return; }
   if (m.type !== 'resolve') return;
   if (!loaded.lib) { parentPort.postMessage({ id: m.id, code: loaded.code, rank_ms: 0, cold: true }); return; }
@@ -244,7 +255,7 @@ parentPort.on('message', async (m) => {
       ...(routerOn ? { router: 'openclaw' } : {}),
       ...(typeof m.readRoot === 'string' ? { readRoot: m.readRoot } : {}),
       ...(m.audience === 'owner' || m.audience === 'others' ? { audience: m.audience } : {}),
-      ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}),
+      ...(Array.isArray(m.hidden) ? { hidden: m.hidden } : {}), ...(Array.isArray(m.preloaded) ? { preloaded: m.preloaded } : {}),
     };
     const handle = getHandle(lib, m.catalog);
     const r = handle ? await handle.resolve(input, turnOpts) : await lib.resolveSkills(input, { home, catalogs: [m.catalog], failOpen: true, ...turnOpts });
@@ -288,9 +299,9 @@ const LOADER_JS = String.raw`// Managed by gbrain setup openclaw; a re-run rewri
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { appendFile, readFile, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 const HOME = __HOME__;
 const LIB_DIR = __LIB_DIR__;
@@ -358,6 +369,7 @@ let refreshing = false;
 const resolvedInWorker = new Set();
 const memo = new Map();
 const recent = new Map();
+const recentClass = new Map();
 const resetNext = new Set();
 const rebrief = new Set();
 let briefed = null;
@@ -1121,6 +1133,7 @@ async function resolveTurn(event, ctx, opts) {
   const arm = armFor(a, sessionKey);
   const { cls, audience, rejected } = sessionClassOf(event, ctx, a, sessionKey);
   const tier = tierOf(cls);
+  remember(recentClass, agentId + '\0' + sessionKey, { cls, human: tier !== 'silent' }, SESSIONS_MAX);
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
   const ownerSender = tier === 'silent' ? false : ownerSenderOf(owners, event, ctx);
   const groupOwner = cls === 'group' && ownerSender;
@@ -1181,15 +1194,16 @@ async function resolveTurn(event, ctx, opts) {
   const slot = ensureWorker(s);
   if (!slot) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
   const reset = !automated && resetNext.delete(resolverSession);
-  const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
+  const hidden = [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])];
+  const preloaded = [...new Set([...(pinBlock ? pinIds : []), ...(tier === 'owner' && typeof a.brief_block === 'string' && a.brief_block !== '' ? briefIds : [])])].filter((id) => !hidden.includes(id)).slice(0, 64);
+  const input = { message: text, ...(automated ? {} : { session_id: resolverSession }), harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
   const routerCfg = opts.selfTest ? ROUTER_OFF : readConfigRouter();
   const deadline = deadlineOf(a, routerCfg);
   const askStart = performance.now();
   const staleSlot = slot.fp !== workerFingerprint(s);
   const reply = await ask(slot, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
-    ...(staleSlot ? { skipRebuild: true } : {}),
-    ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
-    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
+    ...(staleSlot ? { skipRebuild: true } : {}), ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
+    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden, preloaded }, deadline);
   const askMs = Math.max(0, performance.now() - askStart);
   if (reply.late) {
     if (reset) resetSoon(resolverSession);
@@ -1267,6 +1281,14 @@ function onToolCall(event, ctx) {
     const r = recent.get(agentId + '\0' + sessionKey);
     log({ agent: agentId, outcome: 'read', skill, tool: name === 'read' ? 'read' : 'skills_read', via, source: sourceOf(a, path), session_class: r ? r.cls : 'unknown',
       suggested: !!(r && r.names.has(skill)), pinned: Array.isArray(a.pinned_ids) && a.pinned_ids.includes(skill), ...(Array.isArray(a.brief_ids) && a.brief_ids.includes(skill) ? { brief: true } : {}), arm: r ? r.arm : armFor(a, sessionKey) });
+    const tracked = recentClass.get(agentId + '\0' + sessionKey);
+    const fallbackCls = r ? r.cls : sessionClassOf(event, ctx, a, sessionKey).cls;
+    const humanSession = tracked ? tracked.human : (fallbackCls !== 'unknown' && tierOf(fallbackCls) !== 'silent');
+    const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
+    if (known && humanSession && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
+      const names = [...new Set([skill, ...(skill.includes(':') ? [skill.slice(skill.lastIndexOf(':') + 1)] : []), ...(path ? [basename(dirname(path))] : [])].filter(Boolean))];
+      if (names.length) { const aid = ++seq; workerSlot.pendingCommits.add(aid); try { workerSlot.w.postMessage({ type: 'activated', id: aid, names }); } catch { workerSlot.pendingCommits.delete(aid); } }
+    }
   } catch { /* observing never fails a turn */ }
 }
 
@@ -1419,10 +1441,12 @@ export default {
     pruneLogs();
     const daily = setInterval(pruneLogs, 86_400_000);
     if (daily.unref) daily.unref();
-    const on = (event, fn) => { try { api.on(event, fn); } catch { /* an older host without this event */ } };
+    const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
+    const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } };
+    const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? undefined : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
     on('before_tool_call', onBeforeToolCall);
-    on('after_tool_call', (event, ctx) => { onToolCall(event, ctx); onPolicyAfter(event, ctx); });
+    on('after_tool_call', (event, ctx) => { if (!excluded.has(agentIdOf(event, ctx).toLowerCase())) onToolCall(event, ctx); onPolicyAfter(event, ctx); });
     on('after_compaction', onCompaction);
     on('before_reset', onReset);
     on('skill_changed', onSkillChanged);

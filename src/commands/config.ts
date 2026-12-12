@@ -65,7 +65,7 @@ export function isSensitiveConfigKey(key: string): boolean {
  * `unset` to the DB plane). */
 const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   'push.allow_unverified_remote',
-  'hooks.stop_push_debounce_min',
+  'hooks.stop_push_debounce_min', 'context.prompt_cache_mode',
   'secrets.on_push', // GST-2988: every publisher reads it engine-free (git/redact-unpushed.ts onPushMode)
   'secrets.on_write', // the brain host's operator alone sets it (persistence/write-secrets.ts onWriteMode)
   'backup.check_enabled',
@@ -427,6 +427,8 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
     for (const message of messages.slice(0, -1)) console.log(message);
   } else {
     await engine.setConfig(key, value);
+    const capCache = await import('../cli/capacity-shared-cache.ts');
+    if (capCache.isCapacityConfigKey(key)) capCache.invalidateSharedCapacityCache(engine);
     if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
   }
   if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).recordPeopleLabelConsent(engine));
@@ -545,6 +547,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
           'gbrain config set push.allow_unverified_remote false',
       );
     }
+  } else if (key === 'context.prompt_cache_mode') { const r = (await import('../core/context/turn-tail.ts')).setFilePromptCacheMode(cfg, value, saveConfig); if (!r.ok) { console.error(r.error); process.exit(1); } console.log(r.message);
   } else if (key === 'secrets.on_push') {
     if (value !== 'redact' && value !== 'refuse') {
       console.error(`[config] ${key} must be redact (the default: secrets in unpushed commits are replaced by store markers before the push) or refuse (the push is held instead)`);
@@ -658,7 +661,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
     return true;
   }
   if (action === 'get' && rest.length === 0) {
-    const { loadConfigFileOnly } = await import('../core/config.ts');
+    const { configPath, loadConfigFileOnly } = await import('../core/config.ts');
     const branch = loadConfigFileOnly()?.self_upgrade as Record<string, unknown> | undefined;
     const val = branch?.[key.slice(SELF_UPGRADE_KEY_PREFIX.length)];
     if (val === undefined || val === null) {
@@ -666,7 +669,7 @@ export async function tryRunConfigThinClient(args: string[]): Promise<boolean> {
       process.exit(1);
     }
     console.log(typeof val === 'string' ? val : JSON.stringify(val));
-    console.error('[config] source: file plane (~/.gbrain/config.json)');
+    console.error(`[config] source: file plane (${configPath()})`);
     return true;
   }
   return false;
@@ -724,6 +727,7 @@ export function printUsage(): void {
 export async function runConfig(engine: BrainEngine, args: string[]) {
   if (subcommandHelpRequested(args, ROUTERS.config)) { printUsage(); return; }
   if (await (await import('./config/reserved-keys.ts')).runReservedConfigKey(args)) return;
+  if (await (await import('./config/noise-scrubber.ts')).handleNoiseScrubberConfigCli(engine, args, hostBrainSelected)) return;
   const action = args[0] as (typeof CONFIG_SUBCOMMANDS)[number] | undefined;
 
   // The writer admin lock is reserved for `gbrain sources writer lock|unlock`; --force is no escape.
@@ -780,12 +784,11 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
           if (fileSwept.length > 0) saveConfig(cfg);
         }
       }
-      if (keys.length === 0 && fileSwept.length === 0) {
-        console.log(`No keys match prefix "${prefix}".`);
-        return;
-      }
-      const deleted = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys);
-      console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
+      const preNoiseCount = keys.filter(k => k === 'facts.agent_noise_scrubber' || k === 'facts.extract_cron_jobs').length;
+      fileSwept.push(...await (await import('./config/noise-scrubber.ts')).sweepNoiseScrubberFileMirror(prefix, hostBrainSelected, engine, keys));
+      if (keys.length === 0 && fileSwept.length === 0) { console.log(`No keys match prefix "${prefix}".`); return; }
+      const deleted = preNoiseCount + await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys.filter(k => k !== 'facts.agent_noise_scrubber' && k !== 'facts.extract_cron_jobs'));
+      if (deleted > 0) { const cap = await import('../cli/capacity-shared-cache.ts'); if (keys.some(k => cap.isCapacityConfigKey(k))) cap.invalidateSharedCapacityCache(engine); } console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
       for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
       for (const k of fileSwept) {
         if (!keys.includes(k)) console.log(`  - ${k} (file mirror)`);
@@ -903,7 +906,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
     }
     const n = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, [key], { single: true });
     if (n > 0) {
-      console.log(`Unset ${key}${(await import('./config/unset-default.ts')).defaultOnUnsetNote(key)}`);
+      const cap = await import('../cli/capacity-shared-cache.ts'); if (cap.isCapacityConfigKey(key)) cap.invalidateSharedCapacityCache(engine); console.log(`Unset ${key}${(await import('./config/unset-default.ts')).defaultOnUnsetNote(key)}`);
       if (key === 'facts.default_visibility') await restampVisibilityPosture(null);
     } else {
       console.error(`Config key not found: ${key}`);
