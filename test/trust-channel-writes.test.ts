@@ -160,7 +160,7 @@ describe('channel tiers on journaled writes', () => {
 
   test('content_origin is off the starter schema but a starter caller that passes it is honored (dispatch)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     const b = await brain(engines[0]!);
-    for (const op of ['remember', 'put_page', 'capture']) {
+    for (const op of ['remember', 'put_page', 'edit_page', 'capture']) {
       const advertised = (surface: 'verbs' | 'starter' | 'full') => filterOpsForSurface(operations, surface).find(o => o.name === op)?.params ?? {};
       expect({ op, starter: 'content_origin' in advertised('starter'), full: 'content_origin' in advertised('full') }).toEqual({ op, starter: false, full: true });
     }

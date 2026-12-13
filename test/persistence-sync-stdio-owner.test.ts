@@ -334,6 +334,32 @@ test('a separate user home cannot borrow the resident owner registration',async(
   expect(inspectLockHolder(databasePath).pid).toBe(owner!.pid);
 },60000);
 
+test('resident edit_page accepts a synthesis and refuses external text that would lower trust', async () => {
+  const slug = 'notes/example-edit';
+  const call = (op: string, params: Record<string, unknown>) => cli(['call', '--source', 'workspace', op,
+    JSON.stringify({ slug, source_id: 'workspace', request_id: crypto.randomUUID(), refuse_lowering: true, ...params })]);
+  const created = await call('put_page', { content: '---\ntitle: Example\ntype: note\n---\n\nInitial text.\n\nKeep this line.\n' });
+  expect({ code: created.code, err: created.err }).toMatchObject({ code: 0 });
+  const edited = await call('edit_page', {
+    expected_revision: JSON.parse(created.out).revision, content_origin: 'inferred',
+    edits: [{ old_text: 'Initial text.', new_text: 'Updated summary.' }],
+  });
+  expect({ code: edited.code, err: edited.err }).toMatchObject({ code: 0 });
+  const saved = JSON.parse(edited.out);
+  expect(saved.state).toBe('committed');
+  expect(saved.revision).toBeString();
+
+  const refused = await call('edit_page', {
+    expected_revision: saved.revision, content_origin: 'tool_output',
+    edits: [{ old_text: 'Updated summary.', new_text: 'External text.' }],
+  });
+  expect(refused.code).not.toBe(0);
+  expect(JSON.parse(refused.out)).toMatchObject({ code: 'trust_lowering_refused' });
+  const read = await cli(['call', 'get_page', JSON.stringify({ slug, source_id: 'workspace', include_content: true })]);
+  expect(JSON.parse(read.out)).toMatchObject({ revision: saved.revision, content: expect.stringContaining('Updated summary.\n\nKeep this line.') });
+  expect(readFileSync(join(root, slug + '.md'), 'utf8')).toContain('Updated summary.\n\nKeep this line.');
+}, 60000);
+
 test('a revoked CLI cannot fall through to a competing database open',async()=>{
   await withEnv(env,async()=>{
     const socket=persistenceSocketPathForConfig(config)!,cap=await requestPersistenceCapabilities(socket),registration=readPersistenceCliRegistration(cap.brain_id);
