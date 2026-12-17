@@ -81,6 +81,7 @@ import { USAGE_EXIT_CODE } from '../core/exit-codes.ts';
 import { isSyncStrategy } from '../core/sync.ts';
 import { pullStrategyOf } from '../core/git-remote.ts';
 import { isValidSourceId } from '../core/source-id.ts';
+import { isTrustTier, type TrustTier } from '../core/trust/tier.ts';
 import { opError } from '../core/ops/contract.ts';
 import { requireLegacyPart5Sql } from '../core/legacy-part5-surface.ts';
 
@@ -117,6 +118,7 @@ interface SourceListEntry {
   mirror_read_only: boolean;
   strategy: 'markdown' | 'code' | 'auto' | null;
   pull_strategy: 'rebase' | 'merge';
+  trust_tier: TrustTier | null;
   page_count: number;
   last_sync_at: string | null;
   archived: boolean;
@@ -723,14 +725,16 @@ async function runList(engine: BrainEngine, args: string[]): Promise<void> {
   const entries: SourceListEntry[] = [];
   for (const r of rows) {
     const pageCount = await countPages(engine, r.id);
+    const cfg = parseConfig(r.config);
     entries.push({
       id: r.id,
       name: r.name,
       local_path: r.local_path,
       federated: isFederated(r.config),
-      mirror_read_only: parseConfig(r.config).mirror_read_only === true,
-      strategy: isSyncStrategy(parseConfig(r.config).strategy) ? parseConfig(r.config).strategy as 'markdown' | 'code' | 'auto' : null,
-      pull_strategy: pullStrategyOf(parseConfig(r.config)),
+      mirror_read_only: cfg.mirror_read_only === true,
+      strategy: isSyncStrategy(cfg.strategy) ? cfg.strategy as 'markdown' | 'code' | 'auto' : null,
+      pull_strategy: pullStrategyOf(cfg),
+      trust_tier: isTrustTier(cfg.trust_tier) ? cfg.trust_tier : null,
       page_count: pageCount,
       last_sync_at: r.last_sync_at ? new Date(r.last_sync_at).toISOString() : null,
       archived: r.archived === true,

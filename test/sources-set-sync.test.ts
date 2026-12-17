@@ -71,3 +71,19 @@ test('sources list marks an archived source in the table and in --json (#7701)',
   expect(sources.find(s => s.id === 'source-a')?.archived).toBe(true);
   expect(sources.find(s => s.id === 'source-b')?.archived).toBe(false);
 });
+
+test('sources list --json exposes configured trust_tier from sources set-trust', async () => {
+  const id = `trust-${randomUUID().slice(0, 8)}`;
+  await engine.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,NULL,'{}')", [id]);
+
+  const readTier = async () => {
+    const { sources } = JSON.parse((await cli(['list', '--json'])).out) as { sources: Array<{ id: string; trust_tier: string | null }> };
+    return sources.find(s => s.id === id)?.trust_tier;
+  };
+
+  expect(await readTier()).toBeNull();
+  await cli(['set-trust', id, 'agent_written']);
+  expect(await readTier()).toBe('agent_written');
+  await cli(['set-trust', id, '--clear']);
+  expect(await readTier()).toBeNull();
+});
